@@ -18,6 +18,27 @@ impl Machine {
     }
 }
 
+// Access methods. Crate-private: outside the crate, a machine is read only
+// through an `Inspector`.
+impl Machine {
+    pub(crate) fn warp(&self, warp_id: usize) -> &Warp {
+        assert!(warp_id < WARPS_PER_MACHINE, "Invalid warp ID!");
+        &self.warps[warp_id]
+    }
+
+    pub(crate) fn address_space(&self) -> &AddressSpace {
+        &self.address_space
+    }
+
+    /// Tests use it to give threads different state; the machine has no
+    /// per-thread input yet.
+    #[cfg(test)]
+    pub(crate) fn warp_mut(&mut self, warp_id: usize) -> &mut Warp {
+        assert!(warp_id < WARPS_PER_MACHINE, "Invalid warp ID!");
+        &mut self.warps[warp_id]
+    }
+}
+
 // Step functions
 impl Machine {
     /// Steps through warps in order using an iterator of warp IDs. 
