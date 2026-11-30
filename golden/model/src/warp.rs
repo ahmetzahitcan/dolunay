@@ -7,6 +7,7 @@ use crate::address_space::AddressSpace;
 use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::Illegal;
+use crate::int_utils::{sext8, sext16};
 use crate::path::{Path, SplitResult};
 use crate::thread::Thread;
 
@@ -216,20 +217,26 @@ impl Warp {
                 };
             },
 
-            Lw { rd, .. } => {
+            Lw { .. } | Flw { .. } | Lb { .. } | Lh { .. } | Lbu { .. } | Lhu { .. } => {
                 let mut err = None;
                 let mut loads = Vec::with_capacity(path.size());
 
                 for t in path.threads() {
-                    let addr = t.eval_addr(instruction);
+                    let (addr, align) = match t.eval_addr(instruction) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            err = Some(e);
+                            break;
+                        }
+                    };
                     let word = match address_space.load(addr) {
-                        Ok(word) => word,
+                        Ok(v) => v,
                         Err(e) => {
                             err = Some(e);
                             break;
                         },
                     };
-                    loads.push(word)
+                    loads.push(word >> (align * 8))
                 }
 
                 if let Some(e) = err {
@@ -237,25 +244,36 @@ impl Warp {
                     return Err(e);
                 }
 
-                for (t, w) in zip(path.threads_mut(), loads ){
-                    t.xregs.write(rd, w);
+                for (t, v) in zip(path.threads_mut(), loads ){
+                    match instruction {
+                        Lw { rd, .. } => t.xregs.write(rd, v),
+                        Flw { rd, .. } => t.fregs.write(rd, v),
+                        Lb {rd, ..} => t.xregs.write(rd, sext8(v as u8)),
+                        Lbu {rd, ..} => t.xregs.write(rd, v & 0xFF),
+                        Lh {rd, ..} => t.xregs.write(rd, sext16(v as u16)),
+                        Lhu {rd, ..} => t.xregs.write(rd, v & 0xFFFF),
+                        _ => unreachable!()
+                    }
                 }
 
                 path.pc = path.pc.wrapping_add(4);
                 self.active_path = Some(path);
             },
 
-            Flw { .. } => todo!("FLW"),
-            Lb { .. } | Lh { .. } | Lbu { .. } | Lhu { .. } => todo!("subword loads"),
-
-            Sw { .. } => {
+            Sw { .. } | Fsw { .. } => {
                 let mut err = None;
                 let mut pairs = IndexMap::with_capacity_and_hasher(
                     path.size(),
                     FxBuildHasher::default());
 
                 for t in path.threads() {
-                    let addr = t.eval_addr(instruction);
+                    let (addr, align) = match t.eval_addr(instruction) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            err = Some(e);
+                            break;
+                        }
+                    };
                     let word = t.eval_store(instruction);
                     if pairs.insert(addr, word).is_some() {
                         err = Some(Illegal::StoreConflict);
@@ -288,8 +306,6 @@ impl Warp {
                 path.pc = path.pc.wrapping_add(4);
                 self.active_path = Some(path);
             },
-
-            Fsw { .. } => todo!("FSW"),
             Sb { .. } | Sh { .. } => todo!("stores"),
             Binit { .. } | Bsync { .. } | Yield => todo!("barriers and yield"),
             Fence => todo!("fence"),

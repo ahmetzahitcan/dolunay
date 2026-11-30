@@ -26,6 +26,26 @@ pub fn less_unsigned(a: u32, b: u32) -> u32 {
     (a < b) as u32
 }
 
+pub fn extract_alignment(a: u32) -> (u32, u32) {
+    ((a & !3), (a & 3))
+}
+
+pub fn sext8(a: u8) -> u32 {
+    if (a & 0x80) == 0 {
+        a as u32
+    } else {
+        (a as u32) | 0xFFFFFF00
+    }
+}
+
+pub fn sext16(a: u16) -> u32 {
+    if (a & 0x8000) == 0 {
+        a as u32
+    } else {
+        (a as u32) | 0xFFFF0000
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

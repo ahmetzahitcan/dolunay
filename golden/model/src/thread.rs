@@ -1,7 +1,7 @@
 use crate::control_unit::Instruction;
 use crate::float;
 use crate::illegal::Illegal;
-use crate::int_utils;
+use crate::int_utils::{self, extract_alignment};
 
 /// The start-up state is unspecified: CONTRACT.md has no rule for it yet.
 /// Until it has, registers hold the pattern Zig's `undefined` holds in debug
@@ -74,16 +74,39 @@ impl Thread {
     }
 
     /// Evaluates the address accessed by `instruction`.
+    /// Returns a tuple (word-aligned address, alignment offset)
+    /// Returns an error if the alignment offset is invalid for the access type.
     /// 
     /// Panics: If instruction is not a memory access.
-    pub fn eval_addr(&self, instruction: Instruction) -> u32 {
+    pub fn eval_addr(&self, instruction: Instruction) -> Result<(u32, u32), Illegal> {
         use Instruction::*;
         let x = |r| self.xregs.read(r);
+        let addr_align = |rs1, imm| extract_alignment(x(rs1).wrapping_add(imm));
         match instruction {
-            Lb { rs1, imm, .. } | Lh { rs1, imm, .. } | Lw { rs1, imm, .. } | 
-                Lbu { rs1, imm, .. } | Lhu { rs1, imm, .. } | Flw { rs1, imm, .. } |
-                Sb { rs1, imm, .. } | Sh { rs1, imm, .. } | 
-                Sw { rs1, imm, .. } | Fsw { rs1, imm, .. } => x(rs1).wrapping_add(imm),
+            Lb { rs1, imm, .. }
+            | Lbu { rs1, imm, .. }
+            | Sb { rs1, imm, .. } => Ok(addr_align(rs1, imm)),
+
+            Lh { rs1, imm, ..}
+            | Lhu {rs1, imm, ..}
+            | Sh {rs1, imm, ..} => {
+                let (addr, align) = addr_align(rs1, imm);
+                if align % 2 != 0 {
+                    Err(Illegal::UnalignedAccess)
+                } else {
+                    Ok((addr, align))
+                }
+            }
+            
+            Lw { rs1, imm, .. } | Flw { rs1, imm, .. } 
+            | Sw { rs1, imm, .. } | Fsw { rs1, imm, .. } => {
+                let (addr, align) = addr_align(rs1, imm);
+                if align != 0 {
+                    Err(Illegal::UnalignedAccess)
+                } else {
+                    Ok((addr, align))
+                }
+            },
 
             _ => unreachable!("{instruction:?} is not a memory access"),
         }
