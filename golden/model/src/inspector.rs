@@ -11,7 +11,7 @@
 use std::rc::Rc;
 
 use crate::{
-    geometry::{THREADS_PER_WARP, WARPS_PER_MACHINE}, int_utils::extract_alignment, machine::Machine, path::Path, thread::Thread, warp::Warp,
+    geometry::{THREADS_PER_WARP, WARPS_PER_MACHINE}, machine::Machine, path::Path, thread::Thread, warp::Warp,
 };
 
 #[derive(Debug, Clone)]
