@@ -12,7 +12,7 @@ pub struct Machine {
 impl Machine {
     pub fn new(address_space: AddressSpace) -> Self {
         Self {
-            warps: array::from_fn(|wid| Warp::new(wid)),
+            warps: array::from_fn(Warp::new),
             address_space,
         }
     }
@@ -46,14 +46,14 @@ impl Machine {
     /// Any warps after the erring warp are not stepped.
     pub fn step_with(&mut self, warp_ids: impl IntoIterator<Item = usize>) -> Result<(), (usize, Illegal)> {
         for wid in warp_ids.into_iter() {
-            self.warps[wid as usize].step(&mut self.address_space).map_err(|e| (wid, e))?;
+            self.warps[wid].step(&mut self.address_space).map_err(|e| (wid, e))?;
         }
         Ok(())
     } 
 
     /// Steps one warp. If error occurs, returns the error.
     pub fn step_one(&mut self, warp_id: usize) -> Result<(), Illegal> {
-        self.warps[warp_id as usize].step(&mut self.address_space)
+        self.warps[warp_id].step(&mut self.address_space)
     }
 
     /// Steps all warps in order of lowest ID to highest ID.
@@ -85,7 +85,7 @@ mod tests {
     }
 
     fn pc_of(machine: &Machine, warp_id: usize) -> u32 {
-        machine.warps[warp_id as usize].active().pc()
+        machine.warps[warp_id].active().pc()
     }
 
     #[test]
@@ -134,13 +134,13 @@ mod tests {
         ]));
         let addrs_before = machine.address_space.clone();
         machine.step_one(LAST).unwrap();
-        let last_before = machine.warps[LAST as usize].clone();
+        let last_before = machine.warps[LAST].clone();
 
         assert_eq!(machine.step_with([0, LAST, 0]), Err((LAST, Illegal::ReservedRoundingMode)));
         // Warp 0's first step stands; its second is never taken, and the
         // illegal step changes nothing.
         assert_eq!(pc_of(&machine, 0), 4);
-        assert_eq!(machine.warps[LAST as usize], last_before);
+        assert_eq!(machine.warps[LAST], last_before);
         assert_eq!(machine.address_space, addrs_before);
     }
 }

@@ -198,10 +198,10 @@ pub enum Instruction {
 pub fn decode(w: u32) -> Option<Instruction> {
     use Instruction::*;
 
-    if w & 0xffffffff == 0x0000400b {
+    if w == 0x0000400b {
         return Some(Yield);
     }
-    if w & 0xffffffff == 0x00002013 {
+    if w == 0x00002013 {
         return Some(Wdone { imm: imm_i(w) });
     }
     if w & 0xfff0707f == 0xe0001053 {

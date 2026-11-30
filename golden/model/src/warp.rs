@@ -147,17 +147,21 @@ impl Warp {
             Bge { imm, .. } | 
             Bltu { imm, .. } | 
             Bgeu { imm, .. } => {
-                let taking_pc = match path.pc_plus(imm) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        self.active_path = Some(path);
-                        return Err(e);
-                    },
+                let taking_pc = if path.threads().any(|t| t.eval_branch(instruction)) {
+                    match path.pc_plus(imm) {
+                        Ok(v) => Some(v),
+                        Err(e) => {
+                            self.active_path = Some(path);
+                            return Err(e);
+                        },
+                    }
+                } else {
+                    None
                 };
                 use SplitResult::*;
                 match path.split(|t| t.eval_branch(instruction)) {
                     AllTaking(mut p) => {
-                        p.set_pc(taking_pc);
+                        p.set_pc(taking_pc.unwrap());
                         self.active_path = Some(p);
                     },
                     AllPassing(mut p) => {
@@ -165,7 +169,7 @@ impl Warp {
                         self.active_path = Some(p);
                     },
                     Divergence { mut taking, mut passing } => {
-                        taking.set_pc(taking_pc);
+                        taking.set_pc(taking_pc.unwrap());
                         passing.inc_pc(4);
 
                         // TODO: Specify policy over which path should be the active one. passing for now.
@@ -295,10 +299,10 @@ impl Warp {
                 let mut err = None;
                 let mut pairs = IndexMap::with_capacity_and_hasher(
                     path.size(),
-                    FxBuildHasher::default());
+                    FxBuildHasher);
 
                 for t in path.threads() {
-                    let (addr, align) = match t.eval_addr(instruction) {
+                    let (addr, _align) = match t.eval_addr(instruction) {
                         Ok(v) => v,
                         Err(e) => {
                             err = Some(e);
@@ -397,7 +401,13 @@ mod tests {
     // checked against the decoder in `load_store_words_decode_as_written`.
     const LW_X6_0_X5: u32 = 0x0002A303; // lw x6, 0(x5)
     const LW_X5_0_X5: u32 = 0x0002A283; // lw x5, 0(x5)
+    const LB_X6_0_X5: u32 = 0x00028303; // lb x6, 0(x5)
+    const LH_X6_0_X5: u32 = 0x00029303; // lh x6, 0(x5)
+    const LBU_X6_0_X5: u32 = 0x0002C303; // lbu x6, 0(x5)
+    const LHU_X6_0_X5: u32 = 0x0002D303; // lhu x6, 0(x5)
+    const FLW_F6_0_X5: u32 = 0x0002A307; // flw f6, 0(x5)
     const SW_X6_0_X5: u32 = 0x0062A023; // sw x6, 0(x5)
+    const FSW_F6_0_X5: u32 = 0x0062A027; // fsw f6, 0(x5)
 
     /// Where the load tests put one data word per thread, clear of the code.
     const DATA: u32 = 0x100;
@@ -425,10 +435,16 @@ mod tests {
     #[test]
     fn load_store_words_decode_as_written() {
         use control_unit::decode;
-        use Instruction::{Lw, Sw};
+        use Instruction::{Flw, Fsw, Lb, Lbu, Lh, Lhu, Lw, Sw};
         assert_eq!(decode(LW_X6_0_X5), Some(Lw { rd: 6, rs1: 5, imm: 0 }));
         assert_eq!(decode(LW_X5_0_X5), Some(Lw { rd: 5, rs1: 5, imm: 0 }));
+        assert_eq!(decode(LB_X6_0_X5), Some(Lb { rd: 6, rs1: 5, imm: 0 }));
+        assert_eq!(decode(LH_X6_0_X5), Some(Lh { rd: 6, rs1: 5, imm: 0 }));
+        assert_eq!(decode(LBU_X6_0_X5), Some(Lbu { rd: 6, rs1: 5, imm: 0 }));
+        assert_eq!(decode(LHU_X6_0_X5), Some(Lhu { rd: 6, rs1: 5, imm: 0 }));
+        assert_eq!(decode(FLW_F6_0_X5), Some(Flw { rd: 6, rs1: 5, imm: 0, rm: 2 }));
         assert_eq!(decode(SW_X6_0_X5), Some(Sw { rs1: 5, rs2: 6, imm: 0 }));
+        assert_eq!(decode(FSW_F6_0_X5), Some(Fsw { rs1: 5, rs2: 6, imm: 0, rm: 2 }));
     }
 
     #[test]
@@ -686,5 +702,111 @@ mod tests {
         assert_eq!(warp.active().pc(), 0x110);
         assert_eq!(warp.thread(0).xregs.read(5), 4);
         assert_eq!(addrs, addrs_before);
+    }
+
+    #[test]
+    fn flw_reads_and_fsw_stores_or_conflicts() {
+        let mut addrs = rom_with_data(&[FLW_F6_0_X5]);
+        let addrs_before = addrs.clone();
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, DATA + 4 * t.thread_id as u32);
+        }
+        warp.step(&mut addrs).unwrap();
+        assert_eq!(warp.active().pc(), 4);
+        for tid in 0..THREADS_PER_WARP {
+            assert_eq!(warp.thread(tid).fregs.read(6), data_word(tid), "thread {tid}");
+        }
+        assert_eq!(addrs, addrs_before);
+
+        assert_illegal_and_unchanged(FSW_F6_0_X5, |_| DEBUG_BASE, Illegal::StoreConflict);
+
+        let mut addrs = rom_of(&[FSW_F6_0_X5]);
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, DEBUG_BASE + 4 * t.thread_id as u32);
+            t.fregs.write(6, 0x3F80_0000);
+        }
+        warp.step(&mut addrs).unwrap();
+        assert_eq!(warp.active().pc(), 4);
+    }
+
+    #[test]
+    fn subword_loads_extract_and_extend_bytes_and_halfwords() {
+        // 0x807F_FE01 in little-endian: bytes [0x01, 0xFE, 0x7F, 0x80]
+        let mut words = vec![0; DATA as usize / 4 + 1];
+        words[0] = LB_X6_0_X5;
+        words[1] = LBU_X6_0_X5;
+        words[2] = LH_X6_0_X5;
+        words[3] = LHU_X6_0_X5;
+        words[DATA as usize / 4] = 0x807F_FE01;
+        let mut addrs = rom_of(&words);
+        let addrs_before = addrs.clone();
+
+        let mut warp = Warp::new(0);
+        // Byte loads at offsets 0, 1, 2, 3
+        for t in warp.threads_mut() {
+            t.xregs.write(5, DATA + (t.thread_id % 4) as u32);
+        }
+        warp.step(&mut addrs).unwrap();
+        let expected_lb = [0x0000_0001u32, 0xFFFF_FFFE, 0x0000_007F, 0xFFFF_FF80];
+        for tid in 0..THREADS_PER_WARP {
+            assert_eq!(warp.thread(tid).xregs.read(6), expected_lb[tid % 4], "lb thread {tid}");
+        }
+
+        warp.step(&mut addrs).unwrap();
+        let expected_lbu = [0x01u32, 0xFE, 0x7F, 0x80];
+        for tid in 0..THREADS_PER_WARP {
+            assert_eq!(warp.thread(tid).xregs.read(6), expected_lbu[tid % 4], "lbu thread {tid}");
+        }
+
+        // Halfword loads at offsets 0 and 2
+        for t in warp.threads_mut() {
+            t.xregs.write(5, DATA + 2 * (t.thread_id % 2) as u32);
+        }
+        warp.step(&mut addrs).unwrap();
+        let expected_lh = [0xFFFF_FE01u32, 0xFFFF_807F];
+        for tid in 0..THREADS_PER_WARP {
+            assert_eq!(warp.thread(tid).xregs.read(6), expected_lh[tid % 2], "lh thread {tid}");
+        }
+
+        warp.step(&mut addrs).unwrap();
+        let expected_lhu = [0xFE01u32, 0x807F];
+        for tid in 0..THREADS_PER_WARP {
+            assert_eq!(warp.thread(tid).xregs.read(6), expected_lhu[tid % 2], "lhu thread {tid}");
+        }
+
+        assert_eq!(warp.active().pc(), 16);
+        assert_eq!(addrs, addrs_before);
+    }
+
+    #[test]
+    fn a_misaligned_lh_changes_nothing() {
+        assert_illegal_and_unchanged(LH_X6_0_X5, |_| DATA + 1, Illegal::UnalignedAccess);
+        assert_illegal_and_unchanged(LHU_X6_0_X5, |_| DATA + 3, Illegal::UnalignedAccess);
+    }
+
+    #[test]
+    fn misaligned_branch_jal_and_jalr_targets_change_nothing() {
+        // Branch: beq x0, x0, 2 (0x0000_0163), diverging bne x5, x0, 2 (0x0002_9163)
+        // Jal: jal x1, 2 (0x0020_00EF)
+        // Jalr: jalr x1, 2(x5) (0x0022_80E7)
+        for instr in [0x0000_0163u32, 0x0002_9163, 0x0020_00EF, 0x0022_80E7] {
+            let mut addrs = rom_of(&[instr]);
+            let addrs_before = addrs.clone();
+            let mut warp = Warp::new(0);
+            for t in warp.threads_mut() {
+                t.xregs.write(5, if t.thread_id % 2 == 0 { 0 } else { 4 });
+            }
+            let warp_before = warp.clone();
+
+            assert_eq!(
+                warp.step(&mut addrs),
+                Err(Illegal::MisalignedInstructionAddress),
+                "instr 0x{instr:08x}"
+            );
+            assert_eq!(warp, warp_before, "instr 0x{instr:08x}");
+            assert_eq!(addrs, addrs_before, "instr 0x{instr:08x}");
+        }
     }
 }

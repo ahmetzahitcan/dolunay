@@ -44,8 +44,10 @@ impl Path {
     }
 }
 
+// Constructors
 impl Path {
     pub fn empty(pc: u32) -> Self {
+        debug_assert_eq!(pc % 4, 0, "Unaligned pc value: 0x{pc:X}");
         let tvec = Vec::with_capacity(THREADS_PER_WARP);
         Path {
             threads: tvec,
@@ -54,17 +56,17 @@ impl Path {
     }
 
     pub fn new(pc: u32, mut threads: Vec<Box<Thread>>) -> Self {
+        debug_assert_eq!(pc % 4, 0, "Unaligned pc value: 0x{pc:X}");
         threads.reserve_exact(THREADS_PER_WARP - threads.len());
         Path {
             threads,
             pc
         }
     }
+}
 
-    pub fn size(&self) -> usize {
-        self.threads.len()
-    }
-
+// Splitting and merging
+impl Path {
     pub fn split(mut self, predicate: impl Fn(&Thread) -> bool) -> SplitResult {
         let (takers, passers) = 
             self.threads.drain(..).partition::<Vec<_>, _>(|t | predicate(t));
@@ -78,6 +80,17 @@ impl Path {
         }
     }
 
+    pub fn merge(&mut self, others: impl IntoIterator<Item = Path>) {
+        for other in others {
+            for thread in other.threads {
+                self.threads.push(thread);
+            }
+        }
+    }
+}
+
+// Leader access
+impl Path {
     pub fn leader_id(&self) -> usize {
         // TODO: Determine the leader selection policy.
         //       For now, just pick the thread with the lowest ID.
@@ -98,34 +111,31 @@ impl Path {
     pub fn leader_mut(&mut self) -> &mut Thread {
         self.thread_mut(self.leader_id()).unwrap()
     }
+}
+
+// Thread access
+impl Path {
+    pub fn size(&self) -> usize {
+        self.threads.len()
+    }
 
     pub fn has_thread(&self, thread_id: usize) -> bool {
         self.thread(thread_id).is_some()
     }
 
     pub fn thread(&self, thread_id: usize) -> Option<&Thread> {
-        for t in &self.threads {
-            if t.thread_id == thread_id {
-                return Some(t);
-            }
-        }
-        None
+        self.threads.iter().find(|t| t.thread_id == thread_id).map(Box::as_ref)
     }
 
     pub fn thread_mut(&mut self, thread_id: usize) -> Option<&mut Thread> {
-        for t in &mut self.threads {
-            if t.thread_id == thread_id {
-                return Some(t);
-            }
-        }
-        None
+        self.threads.iter_mut().find(|t| t.thread_id == thread_id).map(Box::as_mut)
     }
 
     pub fn threads(&self) -> impl Iterator<Item = &Thread> {
-        self.threads.iter().map(|t| Box::as_ref(t))
+        self.threads.iter().map(Box::as_ref)
     }
 
     pub fn threads_mut(&mut self) -> impl Iterator<Item = &mut Thread> {
-        self.threads.iter_mut().map(|t| Box::as_mut(t))
+        self.threads.iter_mut().map(Box::as_mut)
     }
 }

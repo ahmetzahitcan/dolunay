@@ -40,7 +40,7 @@ impl Inspector {
 
     /// The word at `address`, as a load sees it.
     pub fn load_word(&self, address: u32) -> u32 {
-        if extract_alignment(address).0 != 0 {
+        if address.is_multiple_of(4) {
             panic!("Error in inspector!")
         }
         self.machine.address_space().load(address).expect("Error in inspector!")
@@ -384,14 +384,15 @@ mod tests {
 
     #[test]
     fn load_word_reads_the_rom() {
-        let inspector = Inspector::new(Machine::new(rom_of(&[ADDI_X7_X0_5])));
+        let inspector = Inspector::new(Machine::new(rom_of(&[ADDI_X7_X0_5, 0x1234_5678])));
         assert_eq!(inspector.load_word(0), ADDI_X7_X0_5);
+        assert_eq!(inspector.load_word(4), 0x1234_5678);
     }
 
     #[test]
-    #[should_panic]
-    fn load_word_can_panic() {
+    #[should_panic(expected = "Error in inspector!")]
+    fn load_word_panics_on_unaligned_address() {
         let inspector = Inspector::new(Machine::new(rom_of(&[ADDI_X7_X0_5])));
-        assert_eq!(inspector.load_word(1), ADDI_X7_X0_5);
+        inspector.load_word(1);
     }
 }

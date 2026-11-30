@@ -52,7 +52,7 @@ impl AddressSpace {
     }
 
     pub fn load(&self, address: u32) -> Result<u32, Illegal> {
-        if address % 4 != 0 {
+        if !address.is_multiple_of(4) {
             unreachable!("Unaligned access reached address space!")
         }
 
@@ -68,7 +68,7 @@ impl AddressSpace {
     }
     
     pub fn eval_store(&self, address: u32, word: u32) -> Result<Store, Illegal> {
-        if address % 4 != 0 {
+        if !address.is_multiple_of(4) {
             unreachable!("Unaligned access reached address space!")
         }
 
