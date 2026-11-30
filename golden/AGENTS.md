@@ -133,15 +133,31 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     its operands, and `decode`, maintained by hand (`CONTRACT.md` §3).
   - `src/float.rs` and `src/int_utils.rs`: instruction semantics as pure
     functions; `src/softfloat.rs`: the calls into SoftFloat.
-  - `src/thread.rs`, `src/warp.rs`, `src/address_space.rs`: a skeleton of one
-    warp fetching from a ROM and stepping its active path's threads. The
-    address space is passed into `Warp::step`, not owned by the warp. A step
-    computes every thread's `Effect`s before committing any, so an illegal
-    instruction changes nothing (`CONTRACT.md` §1, guarantee 2).
+  - `src/thread.rs`, `src/path.rs`, `src/warp.rs`: a thread's registers and
+    flags; a path, the threads that execute in lockstep at one PC; and a warp,
+    which steps its active path one instruction at a time. Branches and `jalr`
+    split the active path by next PC; the others wait as paused paths. A step
+    computes every thread's `Effect`s (or loads, or stores) before committing
+    any, so an illegal instruction changes nothing (`CONTRACT.md` §1,
+    guarantee 2). `lw` and `sw` are in, with two threads storing to
+    overlapping bytes illegal; `flw`, `fsw`, subword accesses, barriers,
+    `yield`, `wdone`, `fence` and CSRs are `todo!()`. Which path stays active
+    after a split, and which thread leads a path, are inline `TODO` choices
+    still awaiting the maintainer (§5).
+  - `src/address_space.rs`: a 4 KiB ROM at address 0 and a debug region that
+    prints its accesses. The debug region is temporary and not part of the
+    spec; while it exists it contradicts `CONTRACT.md` §2 ("no access has a
+    side effect beyond reading or writing it").
+  - `src/machine.rs`: a `Machine` owns the warps and the address space, and
+    steps warps by ID (`step_one`, `step_with`, `step_all`), passing the
+    address space into `Warp::step`.
+  - `src/inspector.rs`: read-only views of a machine, which take it by value
+    so it cannot step while inspected, and iterate in ID order.
   - `src/illegal.rs`: the illegal acts the model detects, which end a run as
     `illegal`.
-  - `src/geometry.rs`: the one place geometry is defined (§4). Only threads
-    per warp exists so far, at a placeholder value.
+  - `src/geometry.rs`: the one place geometry is defined (§4): threads per
+    warp and warps per machine, both at placeholder values, and the initial
+    PC.
 
   The previous designs' code is in git history (the Zig one up to the commit
   that replaced it, the Renode-hosted one under the tag `archive/renode`); do
@@ -150,7 +166,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
 - How to build is in [`README.md`](README.md#building-and-running). The tests
   check that SoftFloat is linked with its RISC-V specialization and keeps its
   state per host thread, the F semantics, the decoder on hand-encoded words, a
-  thread's registers and flags, and a short warp run. Say how many tests ran
+  thread's registers and flags, warp runs including `lw`/`sw` and store
+  conflicts, stepping the machine, and the inspectors. Say how many tests ran
   and passed; do not claim a run you did not see.
 
 ## 7. Building and running — the traps
