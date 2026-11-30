@@ -11,12 +11,7 @@
 use std::rc::Rc;
 
 use crate::{
-    geometry::{THREADS_PER_WARP, WARPS_PER_MACHINE},
-    illegal::Illegal,
-    machine::Machine,
-    path::Path,
-    thread::Thread,
-    warp::Warp,
+    geometry::{THREADS_PER_WARP, WARPS_PER_MACHINE}, int_utils::extract_alignment, machine::Machine, path::Path, thread::Thread, warp::Warp,
 };
 
 #[derive(Debug, Clone)]
@@ -44,8 +39,11 @@ impl Inspector {
     }
 
     /// The word at `address`, as a load sees it.
-    pub fn load_word(&self, address: u32) -> Result<u32, Illegal> {
-        self.machine.address_space().load(address)
+    pub fn load_word(&self, address: u32) -> u32 {
+        if extract_alignment(address).0 != 0 {
+            panic!("Error in inspector!")
+        }
+        self.machine.address_space().load(address).expect("Error in inspector!")
     }
 }
 
@@ -145,7 +143,7 @@ impl PathInspector {
     }
 
     pub fn pc(&self) -> u32 {
-        self.get().pc
+        self.get().pc()
     }
 
     pub fn size(&self) -> usize {
@@ -222,7 +220,7 @@ impl ThreadInspector {
 
     /// The thread's PC, which is its path's: the threads of a path share one.
     pub fn pc(&self) -> u32 {
-        self.machine.warp(self.warp_id).path(self.thread_id).pc
+        self.machine.warp(self.warp_id).path(self.thread_id).pc()
     }
 
     pub fn xreg(&self, r: u8) -> u32 {
@@ -387,7 +385,13 @@ mod tests {
     #[test]
     fn load_word_reads_the_rom() {
         let inspector = Inspector::new(Machine::new(rom_of(&[ADDI_X7_X0_5])));
-        assert_eq!(inspector.load_word(0), Ok(ADDI_X7_X0_5));
-        assert_eq!(inspector.load_word(1), Err(Illegal::UnalignedAccess));
+        assert_eq!(inspector.load_word(0), ADDI_X7_X0_5);
+    }
+
+    #[test]
+    #[should_panic]
+    fn load_word_can_panic() {
+        let inspector = Inspector::new(Machine::new(rom_of(&[ADDI_X7_X0_5])));
+        assert_eq!(inspector.load_word(1), ADDI_X7_X0_5);
     }
 }

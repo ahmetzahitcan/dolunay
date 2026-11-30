@@ -15,7 +15,8 @@ pub enum Illegal {
     UnmappedAddress,
     UnalignedAccess,
     StoreToRom,
-    StoreConflict
+    StoreConflict,
+    MisalignedInstructionAddress
 }
 
 impl From<float::Error> for Illegal {

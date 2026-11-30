@@ -1,3 +1,4 @@
+use std::array;
 use std::iter::zip;
 
 use indexmap::IndexMap;
@@ -127,7 +128,7 @@ impl Warp {
         let mut path = self.active_path.take().unwrap();
 
         use Instruction::*;
-        let undecoded_instruction = match address_space.load(path.pc) {
+        let undecoded_instruction = match address_space.load(path.pc()) {
             Ok(word) => word,
             Err(err) => {
                 self.active_path = Some(path);    
@@ -146,21 +147,26 @@ impl Warp {
             Bge { imm, .. } | 
             Bltu { imm, .. } | 
             Bgeu { imm, .. } => {
-                let taking_pc = path.pc.wrapping_add(imm);
-                let passing_pc = path.pc.wrapping_add(4);
+                let taking_pc = match path.pc_plus(imm) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.active_path = Some(path);
+                        return Err(e);
+                    },
+                };
                 use SplitResult::*;
                 match path.split(|t| t.eval_branch(instruction)) {
                     AllTaking(mut p) => {
-                        p.pc = taking_pc;
+                        p.set_pc(taking_pc);
                         self.active_path = Some(p);
                     },
                     AllPassing(mut p) => {
-                        p.pc = passing_pc;
+                        p.inc_pc(4);
                         self.active_path = Some(p);
                     },
                     Divergence { mut taking, mut passing } => {
-                        taking.pc = taking_pc;
-                        passing.pc = passing_pc;
+                        taking.set_pc(taking_pc);
+                        passing.inc_pc(4);
 
                         // TODO: Specify policy over which path should be the active one. passing for now.
                         self.paused_paths.push(taking);
@@ -169,31 +175,56 @@ impl Warp {
                 }
             },
             Jal { rd, imm } => {
-                let new_pc = path.pc.wrapping_add(imm);
-                let link_pc = path.pc.wrapping_add(4);
+                let new_pc = match path.pc_plus(imm) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.active_path = Some(path);
+                        return Err(e);
+                    },
+                };
+                let link_pc = path.pc_plus(4).unwrap();
                 for thread in path.threads_mut() {
                     thread.xregs.write(rd, link_pc);
                 }
-                path.pc = new_pc;
+                path.set_pc(new_pc);
                 self.active_path = Some(path);
             }
             Jalr { rd, .. } => {
-                let link_pc = path.pc.wrapping_add(4);
+                let link_pc = path.pc_plus(4).unwrap();
+
+                let pcs: Result<Vec<(usize, u32)>, Illegal> = path
+                    .threads()
+                    .map(|t| t.eval_jalr(instruction).map(|pc| (t.thread_id, pc)))
+                    .collect();
+
+                let pcs = match pcs {
+                    Ok(v) => v,
+                    Err(e) => { self.active_path = Some(path); return Err(e); }
+                };
+
+                let pcs : [Option<u32>; THREADS_PER_WARP] = array::from_fn(|tid| {
+                    for &(i, pc) in &pcs {
+                        if i == tid {
+                            return Some(pc)
+                        }
+                    }
+                    None
+                });
 
                 let mut committed_paths = Vec::with_capacity(THREADS_PER_WARP);
                 let mut maybe_next_path = Some(path);
 
                 while let Some(next_path) = maybe_next_path.take() {
-                    let leader_pc = next_path.leader().eval_jalr(instruction);
+                    let leader_pc = pcs[next_path.leader_id()].unwrap();
                     use SplitResult::*;
-                    match next_path.split(|t| t.eval_jalr(instruction) == leader_pc) {
+                    match next_path.split(|t| pcs[t.thread_id].unwrap() == leader_pc) {
                         AllTaking(mut path) => {
-                            path.pc = leader_pc;
+                            path.set_pc(leader_pc);
                             committed_paths.push(path);
                         },
                         AllPassing(_) => unreachable!(),
                         Divergence { mut taking, passing } => {
-                            taking.pc = leader_pc;
+                            taking.set_pc(leader_pc);
                             committed_paths.push(taking);
 
                             maybe_next_path = Some(passing);
@@ -256,7 +287,7 @@ impl Warp {
                     }
                 }
 
-                path.pc = path.pc.wrapping_add(4);
+                path.inc_pc(4);
                 self.active_path = Some(path);
             },
 
@@ -303,7 +334,7 @@ impl Warp {
                     address_space.commit_store(s);
                 }
 
-                path.pc = path.pc.wrapping_add(4);
+                path.inc_pc(4);
                 self.active_path = Some(path);
             },
             Sb { .. } | Sh { .. } => todo!("stores"),
@@ -320,7 +351,7 @@ impl Warp {
                 let mut error = None;
                 let mut uncommitted = Vec::with_capacity(THREADS_PER_WARP);
                 for t in path.threads() {
-                    let effects = match t.execute(path.pc, instruction) {
+                    let effects = match t.execute(path.pc(), instruction) {
                         Ok(x) => x,
                         Err(e) => {
                             error = Some(e);
@@ -339,7 +370,7 @@ impl Warp {
                     thread.commit(effects);
                 }
 
-                path.pc = path.pc.wrapping_add(4);
+                path.inc_pc(4);
                 self.active_path = Some(path);
             }
         }
@@ -411,7 +442,7 @@ mod tests {
         warp.step(&mut addrs).unwrap();
 
         assert_eq!(warp.paths().count(), 1);
-        assert_eq!(warp.active().pc, 4);
+        assert_eq!(warp.active().pc(), 4);
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(6), data_word(tid), "thread {tid}");
         }
@@ -536,7 +567,7 @@ mod tests {
         warp.step(&mut addrs).unwrap();
 
         assert_eq!(warp.paths().count(), 1);
-        assert_eq!(warp.active().pc, 4);
+        assert_eq!(warp.active().pc(), 4);
         assert_eq!(addrs, addrs_before);
     }
 
@@ -553,14 +584,14 @@ mod tests {
 
         let mut warp = Warp::new(0);
         warp.step(&mut addrs).unwrap();
-        assert_eq!(warp.active().pc, 4);
+        assert_eq!(warp.active().pc(), 4);
         assert_eq!(warp.thread(0).xregs.read(7), 0);
         assert_eq!(warp.thread(LAST).xregs.read(7), 0);
 
         for i in 1..1_000_000u32 {
             warp.step(&mut addrs).unwrap();
             warp.step(&mut addrs).unwrap();
-            assert_eq!(warp.active().pc, 4);
+            assert_eq!(warp.active().pc(), 4);
             assert_eq!(warp.thread(0).xregs.read(1), 12);
             assert_eq!(warp.thread(LAST).xregs.read(1), 12);
             assert_eq!(warp.thread(0).xregs.read(7), i);
@@ -598,7 +629,7 @@ mod tests {
         for expected_pc in [0x8, 0xc, 0x0] {
             warp.step(&mut addrs).unwrap();
             assert_eq!(warp.paths().count(), 1);
-            assert_eq!(warp.active().pc, expected_pc);
+            assert_eq!(warp.active().pc(), expected_pc);
         }
         assert_eq!(addrs, addrs_before);
     }
@@ -616,7 +647,7 @@ mod tests {
         assert_eq!(warp.paths().count(), 2);
         for tid in 0..THREADS_PER_WARP {
             let expected_pc = if tid % 2 == 1 { 12 } else { 4 };
-            assert_eq!(warp.path(tid).pc, expected_pc, "thread {tid}");
+            assert_eq!(warp.path(tid).pc(), expected_pc, "thread {tid}");
         }
         assert_eq!(addrs, addrs_before);
     }
@@ -633,7 +664,7 @@ mod tests {
 
         assert_eq!(warp.paths().count(), THREADS_PER_WARP.min(3));
         for tid in 0..THREADS_PER_WARP {
-            assert_eq!(warp.path(tid).pc, 0x108 + 4 * (tid % 3) as u32, "thread {tid}");
+            assert_eq!(warp.path(tid).pc(), 0x108 + 4 * (tid % 3) as u32, "thread {tid}");
             assert_eq!(warp.thread(tid).xregs.read(1), 4, "thread {tid}");
         }
         assert_eq!(addrs, addrs_before);
@@ -652,7 +683,7 @@ mod tests {
         warp.step(&mut addrs).unwrap();
 
         assert_eq!(warp.paths().count(), 1);
-        assert_eq!(warp.active().pc, 0x110);
+        assert_eq!(warp.active().pc(), 0x110);
         assert_eq!(warp.thread(0).xregs.read(5), 4);
         assert_eq!(addrs, addrs_before);
     }

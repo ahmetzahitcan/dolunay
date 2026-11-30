@@ -53,7 +53,7 @@ impl AddressSpace {
 
     pub fn load(&self, address: u32) -> Result<u32, Illegal> {
         if address % 4 != 0 {
-            return Err(Illegal::UnalignedAccess);
+            unreachable!("Unaligned access reached address space!")
         }
 
         match Region::of(address) {
@@ -69,7 +69,7 @@ impl AddressSpace {
     
     pub fn eval_store(&self, address: u32, word: u32) -> Result<Store, Illegal> {
         if address % 4 != 0 {
-            return Err(Illegal::UnalignedAccess);
+            unreachable!("Unaligned access reached address space!")
         }
 
         let region = Region::of(address);
@@ -106,8 +106,20 @@ mod tests {
         let address_space = AddressSpace::new(rom);
 
         assert_eq!(address_space.load(0x0000_0000), Ok(0x04030201));
-        assert_eq!(address_space.load(0x0000_0001), Err(Illegal::UnalignedAccess));
         assert_eq!(address_space.load(0x0000_1000), Err(Illegal::UnmappedAddress));
         assert_eq!(address_space.load(0x0001_0000), Err(Illegal::UnmappedAddress));
+    }
+
+    // Callers must align addresses before they reach the address space.
+    #[test]
+    #[should_panic(expected = "Unaligned access reached address space!")]
+    fn unaligned_load_panics() {
+        AddressSpace::new([0; ROM_SIZE]).load(0x0000_0001).ok();
+    }
+
+    #[test]
+    #[should_panic(expected = "Unaligned access reached address space!")]
+    fn unaligned_store_panics() {
+        AddressSpace::new([0; ROM_SIZE]).eval_store(0xFFFF_FF01, 0).ok();
     }
 }

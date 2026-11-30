@@ -1,4 +1,4 @@
-use crate::{geometry::THREADS_PER_WARP, thread::Thread};
+use crate::{geometry::THREADS_PER_WARP, illegal::Illegal, int_utils::extract_alignment, thread::Thread};
 
 pub enum SplitResult {
     AllTaking(Path),
@@ -9,7 +9,39 @@ pub enum SplitResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Path {
     threads: Vec<Box<Thread>>,
-    pub pc: u32,
+    pc: u32,
+}
+
+// PC getter/setter
+impl Path {
+    /// Returns pc value of this path
+    pub fn pc(&self) -> u32 {
+        self.pc
+    }
+
+    /// Adds the pc value of this path and pc_inc, returning Err(Illegal::MisalignedInstructionAddress) if misaligned.
+    pub fn pc_plus(&self, pc_inc: u32) -> Result<u32, Illegal> {
+        let (pc, align) = extract_alignment(self.pc.wrapping_add(pc_inc));
+        if align != 0 {
+            Err(Illegal::MisalignedInstructionAddress)
+        } else {
+            Ok(pc)
+        }
+    }
+
+    /// Attempts to set the pc value of this path, panics if misaligned
+    pub fn set_pc(&mut self, pc: u32) {
+        let (pc_align, align) = extract_alignment(pc);
+        if align != 0 {
+            panic!("Unaligned pc value: 0x{pc:X}")
+        }
+        self.pc = pc_align;
+    }
+
+    /// Attempts to increase the pc value of this path, panics if misaligned
+    pub fn inc_pc(&mut self, pc_inc: u32) {
+        self.pc = self.pc_plus(pc_inc).expect("Unaligned pc increment.");
+    }
 }
 
 impl Path {

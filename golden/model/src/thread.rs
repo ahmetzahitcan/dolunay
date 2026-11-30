@@ -150,9 +150,14 @@ impl Thread {
     /// Evaluates a JALR instruction and returns the expected PC
     /// 
     /// Panics: If instruction is not JALR.
-    pub fn eval_jalr(&self, instruction: Instruction) -> u32 {
+    pub fn eval_jalr(&self, instruction: Instruction) -> Result<u32, Illegal> {
         let Instruction::Jalr { rd: _, rs1, imm } = instruction else { unreachable!("{instruction:?} is not JALR") };
-        self.xregs.read(rs1).wrapping_add(imm) & !1 // Dumb clearing of the lowest bit
+        let addr = self.xregs.read(rs1).wrapping_add(imm) & !1; // Dumb clearing of the lowest bit
+        if extract_alignment(addr).1 != 0 {
+            Err(Illegal::MisalignedInstructionAddress)
+        } else {
+            Ok(addr)
+        }
     }
 
     /// Applies the effects `execute` computed, in order.
