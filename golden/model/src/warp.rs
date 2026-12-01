@@ -1,13 +1,11 @@
 use std::array;
-use std::iter::zip;
 
-
-use crate::address_space::AddressSpace;
+use crate::address_space::{AddressSpace, Store};
 use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::Illegal;
 use crate::path::{Path, SplitResult};
-use crate::thread::{MemoryAccess, Thread};
+use crate::thread::{Effect, MemoryAccess, Thread};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warp {
@@ -117,99 +115,174 @@ impl Warp {
     }
 }
 
+/// What one instruction of the active path does. [`Warp::eval`] computes it
+/// from the state before the instruction without changing anything, and
+/// [`Warp::commit`] applies it. Every illegal act is found in `eval`, before
+/// there is a `Step` to commit, so an instruction that is illegal on any thread
+/// of the path has no effect (CONTRACT.md §1, guarantee 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    /// The PC of the active path the step was computed from.
+    pc: u32,
+    /// The effects on each thread of the active path, by thread ID.
+    effects: Vec<(usize, Vec<Effect>)>,
+    /// The stores of the instruction, none overlapping another.
+    stores: Vec<Store>,
+    next: NextPc,
+}
+
+/// Where the threads of the active path go next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NextPc {
+    /// Every thread goes to this PC, and the path stays whole.
+    Uniform(u32),
+    /// A branch its threads disagree on: the threads in `takers` go to
+    /// `target`, the others to `pc + 4`.
+    Branch { takers: Vec<usize>, target: u32 },
+    /// A `jalr`: each thread, by ID, with its own target.
+    Jalr(Vec<(usize, u32)>),
+}
+
 // Execution methods
 impl Warp {
     /// Executes one instruction of the active path. The address space is the
     /// machine's, shared by every warp, so it is passed in, not owned.
     pub fn step(&mut self, address_space: &mut AddressSpace) -> Result<(), Illegal> {
-        let mut path = self.active_path.take().unwrap();
+        let step = self.eval(address_space)?;
+        self.commit(step, address_space);
+        Ok(())
+    }
+
+    /// Computes what the next instruction of the active path does, or the
+    /// illegal act it commits, from the warp and `address_space` as they are.
+    pub fn eval(&self, address_space: &AddressSpace) -> Result<Step, Illegal> {
+        let path = self.active();
+        let pc = path.pc();
+        let fall_through = path.pc_plus(4).expect("an aligned PC plus 4 is aligned");
+
+        let instruction = control_unit::decode(address_space.load(pc)?).ok_or(Illegal::IllegalInstruction)?;
+
+        let mut effects = Vec::with_capacity(path.size());
+        let mut stores = Vec::new();
 
         use Instruction::*;
-        let undecoded_instruction = match address_space.load(path.pc()) {
-            Ok(word) => word,
-            Err(err) => {
-                self.active_path = Some(path);    
-                return Err(err);
-            },
-        };
-        let Some(instruction) = control_unit::decode(undecoded_instruction) else {
-            self.active_path = Some(path);    
-            return Err(Illegal::IllegalInstruction)
-        };
-        match instruction {
-            // These instructions must be dealt with within the warp!
-            Beq { imm, .. } | 
-            Bne { imm, .. } | 
-            Blt { imm, .. } | 
-            Bge { imm, .. } | 
-            Bltu { imm, .. } | 
+        let next = match instruction {
+            Beq { imm, .. } |
+            Bne { imm, .. } |
+            Blt { imm, .. } |
+            Bge { imm, .. } |
+            Bltu { imm, .. } |
             Bgeu { imm, .. } => {
-                let taking_pc = if path.threads().any(|t| t.eval_branch(instruction)) {
-                    match path.pc_plus(imm) {
-                        Ok(v) => Some(v),
-                        Err(e) => {
-                            self.active_path = Some(path);
-                            return Err(e);
-                        },
-                    }
+                let takers: Vec<usize> = path
+                    .threads()
+                    .filter(|t| t.eval_branch(instruction))
+                    .map(|t| t.thread_id)
+                    .collect();
+                // The target is checked only if some thread takes the branch.
+                if takers.is_empty() {
+                    NextPc::Uniform(fall_through)
                 } else {
-                    None
-                };
-                use SplitResult::*;
-                match path.split(|t| t.eval_branch(instruction)) {
-                    AllTaking(mut p) => {
-                        p.set_pc(taking_pc.unwrap());
-                        self.active_path = Some(p);
-                    },
-                    AllPassing(mut p) => {
-                        p.inc_pc(4);
-                        self.active_path = Some(p);
-                    },
-                    Divergence { mut taking, mut passing } => {
-                        taking.set_pc(taking_pc.unwrap());
-                        passing.inc_pc(4);
-
-                        // TODO: Specify policy over which path should be the active one. passing for now.
-                        self.paused_paths.push(taking);
-                        self.active_path = Some(passing);
-                    },
+                    let target = path.pc_plus(imm)?;
+                    if takers.len() == path.size() {
+                        NextPc::Uniform(target)
+                    } else {
+                        NextPc::Branch { takers, target }
+                    }
                 }
             },
             Jal { rd, imm } => {
-                let new_pc = match path.pc_plus(imm) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        self.active_path = Some(path);
-                        return Err(e);
-                    },
-                };
-                let link_pc = path.pc_plus(4).unwrap();
-                for thread in path.threads_mut() {
-                    thread.xregs.write(rd, link_pc);
+                let target = path.pc_plus(imm)?;
+                for t in path.threads() {
+                    effects.push((t.thread_id, vec![Effect::WriteX { rd, value: fall_through }]));
                 }
-                path.set_pc(new_pc);
-                self.active_path = Some(path);
-            }
+                NextPc::Uniform(target)
+            },
             Jalr { rd, .. } => {
-                let link_pc = path.pc_plus(4).unwrap();
-
-                let pcs: Result<Vec<(usize, u32)>, Illegal> = path
+                let targets = path
                     .threads()
-                    .map(|t| t.eval_jalr(instruction).map(|pc| (t.thread_id, pc)))
-                    .collect();
+                    .map(|t| t.eval_jalr(instruction).map(|target| (t.thread_id, target)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for t in path.threads() {
+                    effects.push((t.thread_id, vec![Effect::WriteX { rd, value: fall_through }]));
+                }
+                NextPc::Jalr(targets)
+            },
 
-                let pcs = match pcs {
-                    Ok(v) => v,
-                    Err(e) => { self.active_path = Some(path); return Err(e); }
-                };
+            Lw { .. } | Flw { .. } | Lb { .. } | Lh { .. } | Lbu { .. } | Lhu { .. } => {
+                for t in path.threads() {
+                    let access = t.new_mem_access(instruction)?;
+                    effects.push((t.thread_id, vec![t.eval_load(access, address_space)]));
+                }
+                NextPc::Uniform(fall_through)
+            },
 
-                let pcs : [Option<u32>; THREADS_PER_WARP] = array::from_fn(|tid| {
-                    for &(i, pc) in &pcs {
-                        if i == tid {
-                            return Some(pc)
-                        }
+            Sw { .. } | Fsw { .. } | Sb { .. } | Sh { .. } => {
+                // Every thread's access, and the conflicts between them, are
+                // checked before any store is evaluated against the address
+                // space.
+                let mut accesses: Vec<(&Thread, MemoryAccess)> = Vec::with_capacity(path.size());
+                for t in path.threads() {
+                    let access = t.new_mem_access(instruction)?;
+                    if accesses.iter().any(|(_, a)| a.overlap(&access)) {
+                        return Err(Illegal::StoreConflict);
                     }
-                    None
+                    accesses.push((t, access));
+                }
+                for (t, access) in accesses {
+                    stores.push(t.eval_store(access, address_space)?);
+                }
+                NextPc::Uniform(fall_through)
+            },
+            Binit { .. } | Bsync { .. } | Yield => todo!("barriers and yield"),
+            Fence => todo!("fence"),
+            Wdone { .. } => todo!("wdone"),
+
+            // Every other instruction is executed by each thread of the active
+            // path on its own state.
+            _ => {
+                for t in path.threads() {
+                    effects.push((t.thread_id, t.eval_other(pc, instruction)?));
+                }
+                NextPc::Uniform(fall_through)
+            }
+        };
+
+        Ok(Step { pc, effects, stores, next })
+    }
+
+    /// Applies `step`, which [`Warp::eval`] must have computed from this warp
+    /// and `address_space` as they are now: nothing may step in between.
+    pub fn commit(&mut self, step: Step, address_space: &mut AddressSpace) {
+        let Step { pc, effects, stores, next } = step;
+        let mut path = self.active_path.take().unwrap();
+        debug_assert_eq!(path.pc(), pc, "a step commits only to the state it was computed from");
+
+        for (tid, effects) in effects {
+            path.thread_mut(tid).expect("a step's thread is in the active path").commit(effects);
+        }
+        for s in stores {
+            address_space.commit_store(s);
+        }
+
+        match next {
+            NextPc::Uniform(pc) => {
+                path.set_pc(pc);
+                self.active_path = Some(path);
+            },
+            NextPc::Branch { takers, target } => {
+                let SplitResult::Divergence { mut taking, mut passing } = path.split(|t| takers.contains(&t.thread_id)) else {
+                    unreachable!("a branch with uniform outcome is NextPc::Uniform");
+                };
+                taking.set_pc(target);
+                passing.inc_pc(4);
+
+                // TODO: Specify policy over which path should be the active one. passing for now.
+                self.paused_paths.push(taking);
+                self.active_path = Some(passing);
+            },
+            NextPc::Jalr(targets) => {
+                let pcs: [Option<u32>; THREADS_PER_WARP] = array::from_fn(|tid| {
+                    targets.iter().find(|&&(i, _)| i == tid).map(|&(_, target)| target)
                 });
 
                 let mut committed_paths = Vec::with_capacity(THREADS_PER_WARP);
@@ -233,131 +306,16 @@ impl Warp {
                     }
                 }
 
-                for p in &mut committed_paths {
-                    for t in p.threads_mut() {
-                        t.xregs.write(rd, link_pc);
-                    }
-                }
-
                 // TODO: Specify policy over which path should be the active one. pop for now.
                 //       A not-unreasonable policy is leader's path. This would involve switching from Vec to VecDeque, and using pop_front
 
                 // Using expect and rewrapping it in Some; just to make sure it is in fact valid.
-                self.active_path = Some(committed_paths.pop().expect("No paths committed?!")); 
+                self.active_path = Some(committed_paths.pop().expect("No paths committed?!"));
                 for p in committed_paths {
                     self.paused_paths.push(p);
                 };
             },
-
-            Lw { .. } | Flw { .. } | Lb { .. } | Lh { .. } | Lbu { .. } | Lhu { .. } => {
-                let mut err = None;
-                let mut loads = Vec::with_capacity(path.size());
-
-                for t in path.threads() {
-                    match t.new_mem_access(instruction) {
-                        Ok(access) => loads.push(t.eval_load(access, address_space)),
-                        Err(e) => {
-                            err = Some(e);
-                            break;
-                        }
-                    }
-                }
-
-                if let Some(e) = err {
-                    self.active_path = Some(path);
-                    return Err(e);
-                }
-
-                for (t, effect) in zip(path.threads_mut(), loads) {
-                    t.commit(vec![effect]);
-                }
-
-                path.inc_pc(4);
-                self.active_path = Some(path);
-            },
-
-            Sw { .. } | Fsw { .. } | Sb { .. } | Sh { .. } => {
-                let mut err = None;
-                let mut accesses: Vec<(&Thread, MemoryAccess)> = Vec::with_capacity(path.size());
-
-                for t in path.threads() {
-                    let access = match t.new_mem_access(instruction) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            err = Some(e);
-                            break;
-                        }
-                    };
-                    if accesses.iter().any(|(_, a)| a.overlap(&access)) {
-                        err = Some(Illegal::StoreConflict);
-                        break;
-                    }
-                    accesses.push((t, access));
-                }
-
-                let mut stores = Vec::with_capacity(accesses.len());
-                if err.is_none() {
-                    for (t, access) in accesses {
-                        match t.eval_store(access, address_space) {
-                            Ok(s) => stores.push(s),
-                            Err(e) => {
-                                err = Some(e);
-                                break;
-                            },
-                        }
-                    }
-                }
-
-                if let Some(e) = err {
-                    self.active_path = Some(path);
-                    return Err(e);
-                }
-
-                for s in stores {
-                    address_space.commit_store(s);
-                }
-
-                path.inc_pc(4);
-                self.active_path = Some(path);
-            },
-            Binit { .. } | Bsync { .. } | Yield => todo!("barriers and yield"),
-            Fence => todo!("fence"),
-            Wdone { .. } => todo!("wdone"),
-
-            // All other instructions are executed by each thread of the active
-            // path. Every thread's effect is computed from the state before
-            // the instruction, and none is committed unless all succeed: an
-            // instruction that is illegal on any thread of the path has no
-            // effect (CONTRACT.md §1, guarantee 2).
-            _ => {
-                let mut error = None;
-                let mut uncommitted = Vec::with_capacity(THREADS_PER_WARP);
-                for t in path.threads() {
-                    let effects = match t.eval_other(path.pc(), instruction) {
-                        Ok(x) => x,
-                        Err(e) => {
-                            error = Some(e);
-                            break;
-                        },
-                    };
-                    uncommitted.push(effects)
-                }
-
-                if let Some(err) = error {
-                    self.active_path = Some(path);
-                    return Err(err);
-                } 
-
-                for (thread, effects) in zip(path.threads_mut(), uncommitted) {
-                    thread.commit(effects);
-                }
-
-                path.inc_pc(4);
-                self.active_path = Some(path);
-            }
         }
-        assert!(self.active_path.is_some());
-        Ok(())
     }
 }
 
@@ -597,6 +555,36 @@ mod tests {
         assert_illegal_and_unchanged(SB_X6_0_X5, rom, Illegal::StoreToRom);
         let unaligned = |tid| DEBUG_BASE + 2 * tid as u32 + (tid == LAST) as u32;
         assert_illegal_and_unchanged(SH_X6_0_X5, unaligned, Illegal::UnalignedAccess);
+    }
+
+    #[test]
+    fn eval_changes_nothing_and_commit_does_what_step_does() {
+        let programs: [&[u32]; 4] = [
+            &[0x00029663],  // bne x5, x0, 12: diverges
+            &[0x008280E7],  // jalr x1, 8(x5): diverges
+            &[LW_X6_0_X5],
+            &[SW_X6_0_X5],
+        ];
+        for program in programs {
+            let mut addrs = rom_with_data(program);
+            let mut stepped = Warp::new(0);
+            for t in stepped.threads_mut() {
+                let tid = t.thread_id as u32;
+                t.xregs.write(5, if program == [SW_X6_0_X5] { DEBUG_BASE + 4 * tid } else { DATA + 4 * tid });
+                t.xregs.write(6, tid);
+            }
+            let mut committed = stepped.clone();
+            let addrs_before = addrs.clone();
+
+            let step = committed.eval(&addrs).unwrap();
+            assert_eq!(committed.eval(&addrs).unwrap(), step, "program {program:08x?}");
+            assert_eq!(committed, stepped, "program {program:08x?}");
+            assert_eq!(addrs, addrs_before, "program {program:08x?}");
+
+            committed.commit(step, &mut addrs);
+            stepped.step(&mut addrs_before.clone()).unwrap();
+            assert_eq!(committed, stepped, "program {program:08x?}");
+        }
     }
 
     #[test]

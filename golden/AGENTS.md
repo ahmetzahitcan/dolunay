@@ -137,9 +137,10 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     flags; a path, the threads that execute in lockstep at one PC; and a warp,
     which steps its active path one instruction at a time. Branches and `jalr`
     split the active path by next PC; the others wait as paused paths. A step
-    computes every thread's `Effect`s (or loads, or stores) before committing
-    any, so an illegal instruction changes nothing (`CONTRACT.md` §1,
-    guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
+    is `Warp::eval`, which computes a `Step` (every thread's `Effect`s, the
+    stores, and the next PCs) without changing anything, then `Warp::commit`,
+    which applies it; so an illegal instruction changes nothing
+    (`CONTRACT.md` §1, guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
     are in, with two threads storing to overlapping bytes illegal; barriers,
     `yield`, `wdone`, `fence` and CSRs are `todo!()`. Which path stays active
     after a split, and which thread leads a path, are inline `TODO` choices
