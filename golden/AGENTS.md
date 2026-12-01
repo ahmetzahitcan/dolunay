@@ -139,8 +139,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     split the active path by next PC; the others wait as paused paths. A step
     computes every thread's `Effect`s (or loads, or stores) before committing
     any, so an illegal instruction changes nothing (`CONTRACT.md` §1,
-    guarantee 2). `lw`, `flw`, subword loads, `sw`, and `fsw` are in, with two
-    threads storing to overlapping bytes illegal; `sb`, `sh`, barriers,
+    guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
+    are in, with two threads storing to overlapping bytes illegal; barriers,
     `yield`, `wdone`, `fence` and CSRs are `todo!()`. Which path stays active
     after a split, and which thread leads a path, are inline `TODO` choices
     still awaiting the maintainer (§5).

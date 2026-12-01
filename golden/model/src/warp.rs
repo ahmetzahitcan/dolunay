@@ -1,16 +1,13 @@
 use std::array;
 use std::iter::zip;
 
-use indexmap::IndexMap;
-use rustc_hash::FxBuildHasher;
 
 use crate::address_space::AddressSpace;
 use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::Illegal;
-use crate::int_utils::{sext8, sext16};
 use crate::path::{Path, SplitResult};
-use crate::thread::Thread;
+use crate::thread::{MemoryAccess, Thread};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warp {
@@ -257,21 +254,13 @@ impl Warp {
                 let mut loads = Vec::with_capacity(path.size());
 
                 for t in path.threads() {
-                    let (addr, align) = match t.eval_addr(instruction) {
-                        Ok(v) => v,
+                    match t.new_mem_access(instruction) {
+                        Ok(access) => loads.push(t.eval_load(access, address_space)),
                         Err(e) => {
                             err = Some(e);
                             break;
                         }
-                    };
-                    let word = match address_space.load(addr) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            err = Some(e);
-                            break;
-                        },
-                    };
-                    loads.push(word >> (align * 8))
+                    }
                 }
 
                 if let Some(e) = err {
@@ -279,59 +268,49 @@ impl Warp {
                     return Err(e);
                 }
 
-                for (t, v) in zip(path.threads_mut(), loads ){
-                    match instruction {
-                        Lw { rd, .. } => t.xregs.write(rd, v),
-                        Flw { rd, .. } => t.fregs.write(rd, v),
-                        Lb {rd, ..} => t.xregs.write(rd, sext8(v as u8)),
-                        Lbu {rd, ..} => t.xregs.write(rd, v & 0xFF),
-                        Lh {rd, ..} => t.xregs.write(rd, sext16(v as u16)),
-                        Lhu {rd, ..} => t.xregs.write(rd, v & 0xFFFF),
-                        _ => unreachable!()
-                    }
+                for (t, effect) in zip(path.threads_mut(), loads) {
+                    t.commit(vec![effect]);
                 }
 
                 path.inc_pc(4);
                 self.active_path = Some(path);
             },
 
-            Sw { .. } | Fsw { .. } => {
+            Sw { .. } | Fsw { .. } | Sb { .. } | Sh { .. } => {
                 let mut err = None;
-                let mut pairs = IndexMap::with_capacity_and_hasher(
-                    path.size(),
-                    FxBuildHasher);
+                let mut accesses: Vec<(&Thread, MemoryAccess)> = Vec::with_capacity(path.size());
 
                 for t in path.threads() {
-                    let (addr, _align) = match t.eval_addr(instruction) {
+                    let access = match t.new_mem_access(instruction) {
                         Ok(v) => v,
                         Err(e) => {
                             err = Some(e);
                             break;
                         }
                     };
-                    let word = t.eval_store(instruction);
-                    if pairs.insert(addr, word).is_some() {
+                    if accesses.iter().any(|(_, a)| a.overlap(&access)) {
                         err = Some(Illegal::StoreConflict);
                         break;
+                    }
+                    accesses.push((t, access));
+                }
+
+                let mut stores = Vec::with_capacity(accesses.len());
+                if err.is_none() {
+                    for (t, access) in accesses {
+                        match t.eval_store(access, address_space) {
+                            Ok(s) => stores.push(s),
+                            Err(e) => {
+                                err = Some(e);
+                                break;
+                            },
+                        }
                     }
                 }
 
                 if let Some(e) = err {
                     self.active_path = Some(path);
                     return Err(e);
-                }
-
-                let mut stores = Vec::with_capacity(pairs.len());
-
-                for (addr, word) in pairs {
-                    let store = match address_space.eval_store(addr, word) {
-                        Ok(s) => s,
-                        Err(e) => {
-                            self.active_path = Some(path);
-                            return Err(e);
-                        },
-                    };
-                    stores.push(store);
                 }
 
                 for s in stores {
@@ -341,7 +320,6 @@ impl Warp {
                 path.inc_pc(4);
                 self.active_path = Some(path);
             },
-            Sb { .. } | Sh { .. } => todo!("stores"),
             Binit { .. } | Bsync { .. } | Yield => todo!("barriers and yield"),
             Fence => todo!("fence"),
             Wdone { .. } => todo!("wdone"),
@@ -355,7 +333,7 @@ impl Warp {
                 let mut error = None;
                 let mut uncommitted = Vec::with_capacity(THREADS_PER_WARP);
                 for t in path.threads() {
-                    let effects = match t.execute(path.pc(), instruction) {
+                    let effects = match t.evaluate(path.pc(), instruction) {
                         Ok(x) => x,
                         Err(e) => {
                             error = Some(e);
@@ -406,6 +384,8 @@ mod tests {
     const LBU_X6_0_X5: u32 = 0x0002C303; // lbu x6, 0(x5)
     const LHU_X6_0_X5: u32 = 0x0002D303; // lhu x6, 0(x5)
     const FLW_F6_0_X5: u32 = 0x0002A307; // flw f6, 0(x5)
+    const SB_X6_0_X5: u32 = 0x00628023; // sb x6, 0(x5)
+    const SH_X6_0_X5: u32 = 0x00629023; // sh x6, 0(x5)
     const SW_X6_0_X5: u32 = 0x0062A023; // sw x6, 0(x5)
     const FSW_F6_0_X5: u32 = 0x0062A027; // fsw f6, 0(x5)
 
@@ -435,7 +415,7 @@ mod tests {
     #[test]
     fn load_store_words_decode_as_written() {
         use control_unit::decode;
-        use Instruction::{Flw, Fsw, Lb, Lbu, Lh, Lhu, Lw, Sw};
+        use Instruction::{Flw, Fsw, Lb, Lbu, Lh, Lhu, Lw, Sb, Sh, Sw};
         assert_eq!(decode(LW_X6_0_X5), Some(Lw { rd: 6, rs1: 5, imm: 0 }));
         assert_eq!(decode(LW_X5_0_X5), Some(Lw { rd: 5, rs1: 5, imm: 0 }));
         assert_eq!(decode(LB_X6_0_X5), Some(Lb { rd: 6, rs1: 5, imm: 0 }));
@@ -443,6 +423,8 @@ mod tests {
         assert_eq!(decode(LBU_X6_0_X5), Some(Lbu { rd: 6, rs1: 5, imm: 0 }));
         assert_eq!(decode(LHU_X6_0_X5), Some(Lhu { rd: 6, rs1: 5, imm: 0 }));
         assert_eq!(decode(FLW_F6_0_X5), Some(Flw { rd: 6, rs1: 5, imm: 0, rm: 2 }));
+        assert_eq!(decode(SB_X6_0_X5), Some(Sb { rs1: 5, rs2: 6, imm: 0 }));
+        assert_eq!(decode(SH_X6_0_X5), Some(Sh { rs1: 5, rs2: 6, imm: 0 }));
         assert_eq!(decode(SW_X6_0_X5), Some(Sw { rs1: 5, rs2: 6, imm: 0 }));
         assert_eq!(decode(FSW_F6_0_X5), Some(Fsw { rs1: 5, rs2: 6, imm: 0, rm: 2 }));
     }
@@ -585,6 +567,36 @@ mod tests {
         assert_eq!(warp.paths().count(), 1);
         assert_eq!(warp.active().pc(), 4);
         assert_eq!(addrs, addrs_before);
+    }
+
+    #[test]
+    fn subword_stores_conflict_only_on_overlapping_bytes() {
+        // Different bytes of one word do not conflict (CONTRACT.md §2, "Store
+        // conflicts are illegal"): thread t stores to byte `size * t`.
+        for (instruction, size) in [(SB_X6_0_X5, 1), (SH_X6_0_X5, 2)] {
+            let mut addrs = rom_of(&[instruction]);
+            let mut warp = Warp::new(0);
+            for t in warp.threads_mut() {
+                t.xregs.write(5, DEBUG_BASE + size * t.thread_id as u32);
+                t.xregs.write(6, t.thread_id as u32);
+            }
+            warp.step(&mut addrs).unwrap();
+            assert_eq!(warp.paths().count(), 1);
+            assert_eq!(warp.active().pc(), 4);
+
+            if THREADS_PER_WARP > 1 {
+                let addr = |tid| DEBUG_BASE + size * if tid == LAST { 0 } else { tid as u32 };
+                assert_illegal_and_unchanged(instruction, addr, Illegal::StoreConflict);
+            }
+        }
+    }
+
+    #[test]
+    fn illegal_subword_stores_change_nothing() {
+        let rom = |tid| if tid == LAST { DATA } else { DEBUG_BASE + tid as u32 };
+        assert_illegal_and_unchanged(SB_X6_0_X5, rom, Illegal::StoreToRom);
+        let unaligned = |tid| DEBUG_BASE + 2 * tid as u32 + (tid == LAST) as u32;
+        assert_illegal_and_unchanged(SH_X6_0_X5, unaligned, Illegal::UnalignedAccess);
     }
 
     #[test]

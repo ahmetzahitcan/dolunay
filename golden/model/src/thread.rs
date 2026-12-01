@@ -1,3 +1,4 @@
+use crate::address_space::{AddressSpace, Region, Store};
 use crate::control_unit::Instruction;
 use crate::float;
 use crate::illegal::Illegal;
@@ -52,6 +53,61 @@ pub enum Effect {
     AccumulateFflags { flags: u8 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegFile {
+    X,
+    F,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoadOrStore {
+    Load{ rd: u8, file: RegFile },
+    Store{ rs2: u8, file: RegFile },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ElementSize {
+    Byte,
+    Half,
+    Word,
+}
+
+impl ElementSize {
+    fn is_aligned(&self, align: u32) -> bool {
+        match self {
+            ElementSize::Byte => true,
+            ElementSize::Half => align % 2 == 0,
+            ElementSize::Word => align % 4 == 0,
+        }
+    }
+
+    fn size_in_bytes(&self) -> usize {
+        match self {
+            ElementSize::Byte => 1,
+            ElementSize::Half => 2,
+            ElementSize::Word => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryAccess {
+    addr: u32,
+    align: u32,
+    load_or_store: LoadOrStore,
+    element_size: ElementSize,
+    sign_extend: Option<bool>,
+}
+
+impl MemoryAccess {
+    /// Returns true if overlaps with `other`.
+    pub fn overlap(&self, other: &MemoryAccess) -> bool {
+        let (self_begin, self_end) = (self.addr + self.align, self.addr + self.align + (self.element_size.size_in_bytes() as u32 - 1));
+        let (other_begin, other_end) = (other.addr + other.align, other.addr + other.align + (other.element_size.size_in_bytes() as u32 - 1));
+        self_begin <= other_end && other_begin <= self_end
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thread {
     /// The thread's integer registers.
@@ -73,60 +129,117 @@ impl Thread {
         }
     }
 
-    /// Evaluates the address accessed by `instruction`.
-    /// Returns a tuple (word-aligned address, alignment offset)
-    /// Returns an error if the alignment offset is invalid for the access type.
+    /// Evaluates the memory access `instruction` makes on this thread: the
+    /// bytes it accesses, and the register it loads into or stores from.
+    /// Returns an error if the address is not aligned to the access size,
+    /// or if the memory region is unmapped.
     /// 
     /// Panics: If instruction is not a memory access.
-    pub fn eval_addr(&self, instruction: Instruction) -> Result<(u32, u32), Illegal> {
+    pub fn new_mem_access(&self, instruction: Instruction) -> Result<MemoryAccess, Illegal> {
         use Instruction::*;
         let x = |r| self.xregs.read(r);
         let addr_align = |rs1, imm| extract_alignment(x(rs1).wrapping_add(imm));
-        match instruction {
-            Lb { rs1, imm, .. }
-            | Lbu { rs1, imm, .. }
-            | Sb { rs1, imm, .. } => Ok(addr_align(rs1, imm)),
 
-            Lh { rs1, imm, ..}
-            | Lhu {rs1, imm, ..}
-            | Sh {rs1, imm, ..} => {
-                let (addr, align) = addr_align(rs1, imm);
-                if align % 2 != 0 {
-                    Err(Illegal::UnalignedAccess)
-                } else {
-                    Ok((addr, align))
-                }
-            }
-            
-            Lw { rs1, imm, .. } | Flw { rs1, imm, .. } 
-            | Sw { rs1, imm, .. } | Fsw { rs1, imm, .. } => {
-                let (addr, align) = addr_align(rs1, imm);
-                if align != 0 {
-                    Err(Illegal::UnalignedAccess)
-                } else {
-                    Ok((addr, align))
-                }
-            },
+        let (addr, align) = match instruction {
+            Lb { rs1, imm, .. } | Lbu { rs1, imm, .. } | Sb { rs1, imm, .. }
+            | Lh { rs1, imm, ..} | Lhu {rs1, imm, ..} | Sh {rs1, imm, ..}
+            | Lw { rs1, imm, .. } | Sw { rs1, imm, .. } 
+            | Flw { rs1, imm, .. } | Fsw { rs1, imm, .. } => addr_align(rs1, imm),
 
             _ => unreachable!("{instruction:?} is not a memory access"),
+        };
+
+        if Region::of(addr) == Region::Unmapped {
+            return Err(Illegal::UnmappedAddress);
+        }
+
+        let element_size = match instruction {
+            Lb { .. } | Lbu { .. } | Sb { .. } => ElementSize::Byte,
+            Lh { .. } | Lhu { .. } | Sh { .. } => ElementSize::Half,
+            Lw { .. } | Sw { .. } | Flw { .. } | Fsw { .. } => ElementSize::Word,
+            _ => unreachable!("{instruction:?} is not a memory access"),
+        };
+
+        if !element_size.is_aligned(align) {
+            return Err(Illegal::UnalignedAccess);
+        }
+
+        let load_or_store = match instruction {
+            Lb { rd, .. } | Lh { rd, .. } | Lw { rd, .. }
+            | Lbu { rd, .. } | Lhu { rd, .. } => LoadOrStore::Load{ rd, file: RegFile::X },
+            Flw { rd, .. } => LoadOrStore::Load{ rd, file: RegFile::F },
+
+            Sb { rs2, .. } | Sh { rs2, .. } | Sw { rs2, .. } => LoadOrStore::Store{ rs2, file: RegFile::X },
+            Fsw { rs2, .. } => LoadOrStore::Store{ rs2, file: RegFile::F },
+
+            _ => unreachable!("{instruction:?} is not a memory access"),
+        };
+
+        let sign_extend = match instruction {
+            Lb { .. } | Lh { .. } => Some(true),
+            Lbu { .. } | Lhu { .. } => Some(false),
+            Lw { .. } | Flw { .. } | Sb { .. } | Sh { .. } | Sw { .. } | Fsw { .. } => None,
+            _ => unreachable!("{instruction:?} is not a memory access"),
+        };
+
+        Ok(MemoryAccess {
+            addr,
+            align,
+            load_or_store,
+            element_size,
+            sign_extend,
+        })
+    }
+
+    /// Evaluates the Effect operation generated by a load in MemoryAccess.
+    /// 
+    /// Panics: If memory access is not a load, or if it is badly formed.
+    pub fn eval_load(&self, memory_access: MemoryAccess, address_space: &AddressSpace) -> Effect {
+        let LoadOrStore::Load { rd, file } = memory_access.load_or_store else { panic!("{memory_access:?} is not a load"); };
+        let value = address_space.load(memory_access.addr).expect("MemoryAccess is badly formed");
+        let value = match memory_access.element_size {
+            ElementSize::Byte => {
+                let offset = memory_access.align * 8;
+                let byte = ((value >> offset) & 0xFF) as u8;
+                if memory_access.sign_extend.expect("MemoryAccess is badly formed") {
+                    int_utils::sext8(byte)
+                } else {
+                    byte as u32
+                }
+            },
+            ElementSize::Half => {
+                let offset = memory_access.align * 8;
+                let half = ((value >> offset) & 0xFFFF) as u16;
+                if memory_access.sign_extend.expect("MemoryAccess is badly formed") {
+                    int_utils::sext16(half)
+                } else {
+                    half as u32
+                }
+            },
+            ElementSize::Word => value,
+        };
+        match file {
+            RegFile::X => Effect::WriteX { rd, value },
+            RegFile::F => Effect::WriteF { rd, value },
         }
     }
 
-    /// Evaluates the word stored by `instruction`.
-    /// 
-    /// Panics: If instruction is not a store operation.
-    pub fn eval_store(&self, instruction: Instruction) -> u32 {
-        use Instruction::*;
-        let x = |r| self.xregs.read(r);
-        let f= |r| self.fregs.read(r);
-        match instruction {
-            Sb {rs2, ..} => x(rs2) & 0xFF,
-            Sh {rs2, ..} => x(rs2) & 0xFFFF,
-            Sw {rs2, ..} => x(rs2),
-            Fsw {rs2, ..} => f(rs2),
-
-            _ => unreachable!("{instruction:?} is not a memory access"),
-        }
+    /// Evaluates the Store operation generated by a store in MemoryAccess:
+    /// the low bytes of rs2 that it writes, and only those, so that stores to
+    /// different bytes of one word do not overwrite each other.
+    ///
+    /// Panics: If memory access is not a store.
+    pub fn eval_store(&self, memory_access: MemoryAccess, address_space: &AddressSpace) -> Result<Store, Illegal> {
+        let LoadOrStore::Store { rs2, file } = memory_access.load_or_store else { panic!("{memory_access:?} is not a store"); };
+        let value = match file {
+            RegFile::X => self.xregs.read(rs2),
+            RegFile::F => self.fregs.read(rs2),
+        };
+        address_space.eval_store(
+            memory_access.addr + memory_access.align,
+            memory_access.element_size.size_in_bytes() as u32,
+            value,
+        )
     }
 
     /// Evaluates the branch condition of `instruction` on this thread,
@@ -175,7 +288,7 @@ impl Thread {
     /// The warp computes every thread's effects before it commits any, so an
     /// instruction that is illegal on one thread changes none (CONTRACT.md §1,
     /// guarantee 2).
-    pub fn execute(&self, pc: u32, instruction: Instruction) -> Result<Vec<Effect>, Illegal> {
+    pub fn evaluate(&self, pc: u32, instruction: Instruction) -> Result<Vec<Effect>, Illegal> {
         use Instruction::*;
         let x = |r| self.xregs.read(r);
         let f = |r| self.fregs.read(r);
@@ -299,7 +412,7 @@ mod tests {
 
     /// Executes and commits one instruction, as the warp does for each thread.
     fn step(t: &mut Thread, pc: u32, instruction: Instruction) -> Result<(), Illegal> {
-        let effects = t.execute(pc, instruction)?;
+        let effects = t.evaluate(pc, instruction)?;
         t.commit(effects);
         Ok(())
     }
@@ -334,10 +447,10 @@ mod tests {
     #[test]
     fn illegal_acts_return_an_error() {
         let t = test_thread();
-        assert_eq!(t.execute(0, FaddS { rd: 1, rs1: 1, rs2: 1, rm: 0b101 }), Err(Illegal::ReservedRoundingMode));
-        assert_eq!(t.execute(0, FsgnjS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
-        assert_eq!(t.execute(0, FcmpS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
-        assert_eq!(t.execute(0, FminmaxS { rd: 1, rs1: 1, rs2: 1, rm: 0b010 }), Err(Illegal::IllegalInstruction));
+        assert_eq!(t.evaluate(0, FaddS { rd: 1, rs1: 1, rs2: 1, rm: 0b101 }), Err(Illegal::ReservedRoundingMode));
+        assert_eq!(t.evaluate(0, FsgnjS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
+        assert_eq!(t.evaluate(0, FcmpS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
+        assert_eq!(t.evaluate(0, FminmaxS { rd: 1, rs1: 1, rs2: 1, rm: 0b010 }), Err(Illegal::IllegalInstruction));
     }
 
     #[test]
@@ -346,7 +459,7 @@ mod tests {
         t.fregs.write(1, 0x3F80_0000); // 1.0
         t.fregs.write(2, 0x4040_0000); // 3.0
         let before = t.clone();
-        let effects = t.execute(0, FdivS { rd: 3, rs1: 1, rs2: 2, rm: 0b000 }).unwrap();
+        let effects = t.evaluate(0, FdivS { rd: 3, rs1: 1, rs2: 2, rm: 0b000 }).unwrap();
         assert_eq!(t, before);
         assert_eq!(effects.len(), 2);
         assert_eq!(effects[0], Effect::WriteF { rd: 3, value: 0x3EAA_AAAB });

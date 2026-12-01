@@ -9,7 +9,7 @@ fn debug_slot(address: u32) -> u8 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Region {
+pub enum Region {
     Rom,
     Unmapped,
 
@@ -18,7 +18,7 @@ enum Region {
 }
 
 impl Region {
-    fn of(address: u32) -> Self {
+    pub fn of(address: u32) -> Self {
         if (ROM_ADDRESS..ROM_ADDRESS + ROM_SIZE as u32).contains(&address) {
             Self::Rom
         } else if (0xFFFF_FF00..0xFFFF_FFFF).contains(&address) {
@@ -29,11 +29,16 @@ impl Region {
     }
 }
 
+/// A store of 1, 2 or 4 bytes. It holds only the bytes it writes, so the
+/// stores of one instruction commit in any order once none overlap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Store {
     region: Region,
+    /// The first byte written.
     address: u32,
-    word: u32,
+    size: u32,
+    /// The bytes written, little-endian in the low `size` bytes; the rest are zero.
+    value: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,15 +72,17 @@ impl AddressSpace {
         }
     }
     
-    pub fn eval_store(&self, address: u32, word: u32) -> Result<Store, Illegal> {
-        if !address.is_multiple_of(4) {
+    pub fn eval_store(&self, address: u32, size: u32, value: u32) -> Result<Store, Illegal> {
+        debug_assert!(matches!(size, 1 | 2 | 4), "Invalid store size {size}");
+        if !address.is_multiple_of(size) {
             unreachable!("Unaligned access reached address space!")
         }
 
+        let value = value & (u32::MAX >> (32 - 8 * size));
         let region = Region::of(address);
         match region {
             Region::Rom => Err(Illegal::StoreToRom),
-            Region::Debug => Ok(Store { region, address, word }),
+            Region::Debug => Ok(Store { region, address, size, value }),
             Region::Unmapped => Err(Illegal::UnmappedAddress),
         }
     }
@@ -85,9 +92,10 @@ impl AddressSpace {
 
         match store.region {
             Region::Debug => {
-                let word = store.word;
-                let slot = debug_slot(store.address);
-                println!("Store word 0x{word:X} into debug slot {slot}");
+                let Store { address, size, value, .. } = store;
+                let slot = debug_slot(address);
+                let offset = address & 3;
+                println!("Store 0x{value:X} ({size} bytes at offset {offset}) into debug slot {slot}");
             },
 
             _ => unreachable!()
@@ -120,6 +128,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "Unaligned access reached address space!")]
     fn unaligned_store_panics() {
-        AddressSpace::new([0; ROM_SIZE]).eval_store(0xFFFF_FF01, 0).ok();
+        AddressSpace::new([0; ROM_SIZE]).eval_store(0xFFFF_FF01, 4, 0).ok();
     }
 }
