@@ -333,7 +333,7 @@ impl Warp {
                 let mut error = None;
                 let mut uncommitted = Vec::with_capacity(THREADS_PER_WARP);
                 for t in path.threads() {
-                    let effects = match t.evaluate(path.pc(), instruction) {
+                    let effects = match t.eval_other(path.pc(), instruction) {
                         Ok(x) => x,
                         Err(e) => {
                             error = Some(e);

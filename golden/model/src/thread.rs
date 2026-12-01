@@ -284,11 +284,13 @@ impl Thread {
         }
     }
 
-    /// Computes what `instruction` does to this thread, without changing it.
+    /// Evaluates what `instruction` does to this thread, without changing it.
     /// The warp computes every thread's effects before it commits any, so an
     /// instruction that is illegal on one thread changes none (CONTRACT.md §1,
     /// guarantee 2).
-    pub fn evaluate(&self, pc: u32, instruction: Instruction) -> Result<Vec<Effect>, Illegal> {
+    /// 
+    /// Panics: If `instruction` is one of load, store, branch, jump or warp-level types.
+    pub fn eval_other(&self, pc: u32, instruction: Instruction) -> Result<Vec<Effect>, Illegal> {
         use Instruction::*;
         let x = |r| self.xregs.read(r);
         let f = |r| self.fregs.read(r);
@@ -380,14 +382,15 @@ impl Thread {
                 todo!("CSR instructions")
             }
 
+            Fence { .. } => todo!(),
+
             // These instructions must be dealt with within the warp!
             Beq { .. } | Bne { .. } | Blt { .. } | Bge { .. } | Bltu { .. } | Bgeu { .. }
             | Jal { .. } | Jalr { .. }
             | Lb { .. } | Lh { .. } | Lw { .. } | Lbu { .. } | Lhu { .. } | Flw { .. }
             | Sb { .. } | Sh { .. } | Sw { .. } | Fsw { .. }
             | Binit { .. } | Bsync { .. } | Yield
-            | Fence
-            | Wdone { .. } => unreachable!("{instruction:?} is executed by the warp"),
+            | Wdone { .. } => unreachable!("{instruction:?} is not valid for eval_other"),
         })
     }
 }
@@ -412,7 +415,7 @@ mod tests {
 
     /// Executes and commits one instruction, as the warp does for each thread.
     fn step(t: &mut Thread, pc: u32, instruction: Instruction) -> Result<(), Illegal> {
-        let effects = t.evaluate(pc, instruction)?;
+        let effects = t.eval_other(pc, instruction)?;
         t.commit(effects);
         Ok(())
     }
@@ -447,10 +450,10 @@ mod tests {
     #[test]
     fn illegal_acts_return_an_error() {
         let t = test_thread();
-        assert_eq!(t.evaluate(0, FaddS { rd: 1, rs1: 1, rs2: 1, rm: 0b101 }), Err(Illegal::ReservedRoundingMode));
-        assert_eq!(t.evaluate(0, FsgnjS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
-        assert_eq!(t.evaluate(0, FcmpS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
-        assert_eq!(t.evaluate(0, FminmaxS { rd: 1, rs1: 1, rs2: 1, rm: 0b010 }), Err(Illegal::IllegalInstruction));
+        assert_eq!(t.eval_other(0, FaddS { rd: 1, rs1: 1, rs2: 1, rm: 0b101 }), Err(Illegal::ReservedRoundingMode));
+        assert_eq!(t.eval_other(0, FsgnjS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
+        assert_eq!(t.eval_other(0, FcmpS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
+        assert_eq!(t.eval_other(0, FminmaxS { rd: 1, rs1: 1, rs2: 1, rm: 0b010 }), Err(Illegal::IllegalInstruction));
     }
 
     #[test]
@@ -459,7 +462,7 @@ mod tests {
         t.fregs.write(1, 0x3F80_0000); // 1.0
         t.fregs.write(2, 0x4040_0000); // 3.0
         let before = t.clone();
-        let effects = t.evaluate(0, FdivS { rd: 3, rs1: 1, rs2: 2, rm: 0b000 }).unwrap();
+        let effects = t.eval_other(0, FdivS { rd: 3, rs1: 1, rs2: 2, rm: 0b000 }).unwrap();
         assert_eq!(t, before);
         assert_eq!(effects.len(), 2);
         assert_eq!(effects[0], Effect::WriteF { rd: 3, value: 0x3EAA_AAAB });
