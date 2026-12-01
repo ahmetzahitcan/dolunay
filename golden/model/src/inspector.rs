@@ -40,7 +40,7 @@ impl Inspector {
 
     /// The word at `address`, as a load sees it.
     pub fn load_word(&self, address: u32) -> u32 {
-        if address.is_multiple_of(4) {
+        if !address.is_multiple_of(4) {
             panic!("Error in inspector!")
         }
         self.machine.address_space().load(address).expect("Error in inspector!")
