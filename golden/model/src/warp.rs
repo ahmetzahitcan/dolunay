@@ -80,6 +80,22 @@ impl Warp {
         &mut self.blocked_paths
     }
 
+    pub fn inactive_paths(&self) -> impl Iterator<Item = &Path> {
+        self.paused_paths.iter().chain(self.blocked_paths.iter())
+    }
+
+    pub fn inactive_paths_mut(&mut self) -> impl Iterator<Item = &mut Path> {
+        self.paused_paths.iter_mut().chain(self.blocked_paths.iter_mut())
+    }   
+
+    pub fn runnable_paths(&self) -> impl Iterator<Item = &Path> {
+        self.active_path.iter().chain(self.paused_paths.iter())
+    }
+
+    pub fn runnable_paths_mut(&mut self) -> impl Iterator<Item = &mut Path> {
+        self.active_path.iter_mut().chain(self.paused_paths.iter_mut())
+    }
+
     pub fn all_paths(&self) -> impl Iterator<Item = &Path> {
         self.active_path.iter().chain(self.paused_paths.iter()).chain(self.blocked_paths.iter())
     }
