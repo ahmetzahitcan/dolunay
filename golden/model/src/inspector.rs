@@ -105,7 +105,7 @@ impl WarpInspector {
     }
 
     pub fn active_path(&self) -> PathInspector {
-        PathInspector::of(self.machine.clone(), self.warp_id, self.get().active())
+        PathInspector::of(self.machine.clone(), self.warp_id, self.get().active_path())
     }
 }
 
@@ -151,7 +151,7 @@ impl PathInspector {
     }
 
     pub fn is_active(&self) -> bool {
-        self.machine.warp(self.warp_id).active().leader_id() == self.leader_thread_id
+        self.machine.warp(self.warp_id).active_path().leader_id() == self.leader_thread_id
     }
 
     pub fn has_thread(&self, thread_id: usize) -> bool {

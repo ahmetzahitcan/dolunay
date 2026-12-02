@@ -29,21 +29,10 @@ impl Warp {
 
 // Path access methods
 impl Warp {
-    pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        assert!(self.active_path.is_some());
-        self.paused_paths.iter().chain(self.active_path.iter())
-    }
-
-    pub fn paths_mut(&mut self) -> impl Iterator<Item = &mut Path> {
-        assert!(self.active_path.is_some());
-        self.paused_paths.iter_mut().chain(self.active_path.iter_mut())
-    }
-
     pub fn path(&self, thread_id: usize) -> &Path {
         assert!(thread_id < THREADS_PER_WARP, "Invalid thread ID!");
-        
 
-        let paths = self.paths();
+        let paths = self.all_paths();
         for path in paths {
             if path.has_thread(thread_id) {
                 return path;
@@ -57,7 +46,7 @@ impl Warp {
         assert!(thread_id < THREADS_PER_WARP, "Invalid thread ID!");
         assert!(self.active_path.is_some());
 
-        let paths = self.paths_mut();
+        let paths = self.all_paths_mut();
         for path in paths {
             if path.has_thread(thread_id) {
                 return path;
@@ -67,13 +56,38 @@ impl Warp {
         panic!("Missing thread!");
     }
 
-    pub fn active(&self) -> &Path {
+    pub fn active_path(&self) -> &Path {
         self.active_path.as_ref().unwrap()
     }
 
-    pub fn active_mut(&mut self) -> &mut Path {
+    pub fn active_path_mut(&mut self) -> &mut Path {
         self.active_path.as_mut().unwrap()
     }
+
+    pub fn paused_paths(&self) -> &[Path] {
+        &self.paused_paths
+    }
+
+    pub fn paused_paths_mut(&mut self) -> &mut [Path] {
+        &mut self.paused_paths
+    }
+
+    pub fn blocked_paths(&self) -> &[Path] {
+        &self.blocked_paths
+    }
+
+    pub fn blocked_paths_mut(&mut self) -> &mut [Path] {
+        &mut self.blocked_paths
+    }
+
+    pub fn all_paths(&self) -> impl Iterator<Item = &Path> {
+        self.active_path.iter().chain(self.paused_paths.iter()).chain(self.blocked_paths.iter())
+    }
+
+    pub fn all_paths_mut(&mut self) -> impl Iterator<Item = &mut Path> {
+        self.active_path.iter_mut().chain(self.paused_paths.iter_mut()).chain(self.blocked_paths.iter_mut())
+    }
+
 }
 
 // Thread access methods
@@ -82,7 +96,7 @@ impl Warp {
         assert!(thread_id < THREADS_PER_WARP, "Invalid thread ID!");
         assert!(self.active_path.is_some());
 
-        let paths = self.paths();
+        let paths = self.all_paths();
         for path in paths {
             if let Some(thread) = path.thread(thread_id) {
                 return thread;
@@ -96,7 +110,7 @@ impl Warp {
         assert!(thread_id < THREADS_PER_WARP, "Invalid thread ID!");
         assert!(self.active_path.is_some());
 
-        let paths = self.paths_mut();
+        let paths = self.all_paths_mut();
         for path in paths {
             if let Some(thread) = path.thread_mut(thread_id) {
                 return thread;
@@ -107,11 +121,11 @@ impl Warp {
     }
 
     pub fn threads(&self) -> impl Iterator<Item = &Thread> {
-        self.paths().flat_map(|p| p.threads())
+        self.all_paths().flat_map(|p| p.threads())
     }
 
     pub fn threads_mut(&mut self) -> impl Iterator<Item = &mut Thread> {
-        self.paths_mut().flat_map(|p| p.threads_mut())
+        self.all_paths_mut().flat_map(|p| p.threads_mut())
     }
 }
 
@@ -156,7 +170,7 @@ impl Warp {
     /// Computes what the next instruction of the active path does, or the
     /// illegal act it commits, from the warp and `address_space` as they are.
     pub fn eval(&self, address_space: &AddressSpace) -> Result<Step, Illegal> {
-        let path = self.active();
+        let path = self.active_path();
         let pc = path.pc();
         let fall_through = path.pc_plus(4).expect("an aligned PC plus 4 is aligned");
 
@@ -397,8 +411,8 @@ mod tests {
         }
         warp.step(&mut addrs).unwrap();
 
-        assert_eq!(warp.paths().count(), 1);
-        assert_eq!(warp.active().pc(), 4);
+        assert_eq!(warp.all_paths().count(), 1);
+        assert_eq!(warp.active_path().pc(), 4);
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(6), data_word(tid), "thread {tid}");
         }
@@ -522,8 +536,8 @@ mod tests {
         }
         warp.step(&mut addrs).unwrap();
 
-        assert_eq!(warp.paths().count(), 1);
-        assert_eq!(warp.active().pc(), 4);
+        assert_eq!(warp.all_paths().count(), 1);
+        assert_eq!(warp.active_path().pc(), 4);
         assert_eq!(addrs, addrs_before);
     }
 
@@ -539,8 +553,8 @@ mod tests {
                 t.xregs.write(6, t.thread_id as u32);
             }
             warp.step(&mut addrs).unwrap();
-            assert_eq!(warp.paths().count(), 1);
-            assert_eq!(warp.active().pc(), 4);
+            assert_eq!(warp.all_paths().count(), 1);
+            assert_eq!(warp.active_path().pc(), 4);
 
             if THREADS_PER_WARP > 1 {
                 let addr = |tid| DEBUG_BASE + size * if tid == LAST { 0 } else { tid as u32 };
@@ -600,14 +614,14 @@ mod tests {
 
         let mut warp = Warp::new(0);
         warp.step(&mut addrs).unwrap();
-        assert_eq!(warp.active().pc(), 4);
+        assert_eq!(warp.active_path().pc(), 4);
         assert_eq!(warp.thread(0).xregs.read(7), 0);
         assert_eq!(warp.thread(LAST).xregs.read(7), 0);
 
         for i in 1..1_000_000u32 {
             warp.step(&mut addrs).unwrap();
             warp.step(&mut addrs).unwrap();
-            assert_eq!(warp.active().pc(), 4);
+            assert_eq!(warp.active_path().pc(), 4);
             assert_eq!(warp.thread(0).xregs.read(1), 12);
             assert_eq!(warp.thread(LAST).xregs.read(1), 12);
             assert_eq!(warp.thread(0).xregs.read(7), i);
@@ -644,8 +658,8 @@ mod tests {
         let mut warp = Warp::new(0);
         for expected_pc in [0x8, 0xc, 0x0] {
             warp.step(&mut addrs).unwrap();
-            assert_eq!(warp.paths().count(), 1);
-            assert_eq!(warp.active().pc(), expected_pc);
+            assert_eq!(warp.all_paths().count(), 1);
+            assert_eq!(warp.active_path().pc(), expected_pc);
         }
         assert_eq!(addrs, addrs_before);
     }
@@ -660,7 +674,7 @@ mod tests {
         }
         warp.step(&mut addrs).unwrap();
 
-        assert_eq!(warp.paths().count(), 2);
+        assert_eq!(warp.all_paths().count(), 2);
         for tid in 0..THREADS_PER_WARP {
             let expected_pc = if tid % 2 == 1 { 12 } else { 4 };
             assert_eq!(warp.path(tid).pc(), expected_pc, "thread {tid}");
@@ -678,7 +692,7 @@ mod tests {
         }
         warp.step(&mut addrs).unwrap();
 
-        assert_eq!(warp.paths().count(), THREADS_PER_WARP.min(3));
+        assert_eq!(warp.all_paths().count(), THREADS_PER_WARP.min(3));
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.path(tid).pc(), 0x108 + 4 * (tid % 3) as u32, "thread {tid}");
             assert_eq!(warp.thread(tid).xregs.read(1), 4, "thread {tid}");
@@ -698,8 +712,8 @@ mod tests {
         }
         warp.step(&mut addrs).unwrap();
 
-        assert_eq!(warp.paths().count(), 1);
-        assert_eq!(warp.active().pc(), 0x110);
+        assert_eq!(warp.all_paths().count(), 1);
+        assert_eq!(warp.active_path().pc(), 0x110);
         assert_eq!(warp.thread(0).xregs.read(5), 4);
         assert_eq!(addrs, addrs_before);
     }
@@ -713,7 +727,7 @@ mod tests {
             t.xregs.write(5, DATA + 4 * t.thread_id as u32);
         }
         warp.step(&mut addrs).unwrap();
-        assert_eq!(warp.active().pc(), 4);
+        assert_eq!(warp.active_path().pc(), 4);
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).fregs.read(6), data_word(tid), "thread {tid}");
         }
@@ -728,7 +742,7 @@ mod tests {
             t.fregs.write(6, 0x3F80_0000);
         }
         warp.step(&mut addrs).unwrap();
-        assert_eq!(warp.active().pc(), 4);
+        assert_eq!(warp.active_path().pc(), 4);
     }
 
     #[test]
@@ -776,7 +790,7 @@ mod tests {
             assert_eq!(warp.thread(tid).xregs.read(6), expected_lhu[tid % 2], "lhu thread {tid}");
         }
 
-        assert_eq!(warp.active().pc(), 16);
+        assert_eq!(warp.active_path().pc(), 16);
         assert_eq!(addrs, addrs_before);
     }
 

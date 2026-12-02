@@ -85,7 +85,7 @@ mod tests {
     }
 
     fn pc_of(machine: &Machine, warp_id: usize) -> u32 {
-        machine.warps[warp_id].active().pc()
+        machine.warps[warp_id].active_path().pc()
     }
 
     #[test]
