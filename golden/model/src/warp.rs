@@ -1,10 +1,8 @@
-use std::array;
-
 use crate::address_space::{AddressSpace, Store};
 use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::Illegal;
-use crate::path::{Path, SplitResult};
+use crate::path::{Path, Split};
 use crate::thread::{Effect, MemoryAccess, Thread};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,19 +156,10 @@ pub struct Step {
     effects: Vec<(usize, Vec<Effect>)>,
     /// The stores of the instruction, none overlapping another.
     stores: Vec<Store>,
-    next: NextPc,
-}
-
-/// Where the threads of the active path go next.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum NextPc {
-    /// Every thread goes to this PC, and the path stays whole.
-    Uniform(u32),
-    /// A branch its threads disagree on: the threads in `takers` go to
-    /// `target`, the others to `pc + 4`.
-    Branch { takers: Vec<usize>, target: u32 },
-    /// A `jalr`: each thread, by ID, with its own target.
-    Jalr(Vec<(usize, u32)>),
+    /// Where the threads of the active path go next.
+    split: Split,
+    /// The PC in `next` whose part is the next active path.
+    active_pc: u32,
 }
 
 // Execution methods
@@ -195,47 +184,48 @@ impl Warp {
         let mut effects = Vec::with_capacity(path.size());
         let mut stores = Vec::new();
 
+        // Every thread goes to `pc`, and the path stays whole.
+        let uniform = |pc| (path.eval_split(|_| pc), pc);
+
         use Instruction::*;
-        let next = match instruction {
+        let (next, active_pc) = match instruction {
             Beq { imm, .. } |
             Bne { imm, .. } |
             Blt { imm, .. } |
             Bge { imm, .. } |
             Bltu { imm, .. } |
             Bgeu { imm, .. } => {
-                let takers: Vec<usize> = path
-                    .threads()
-                    .filter(|t| t.eval_branch(instruction))
-                    .map(|t| t.thread_id)
-                    .collect();
                 // The target is checked only if some thread takes the branch.
-                if takers.is_empty() {
-                    NextPc::Uniform(fall_through)
+                let target = if path.threads().any(|t| t.eval_branch(instruction)) {
+                    path.pc_plus(imm)?
                 } else {
-                    let target = path.pc_plus(imm)?;
-                    if takers.len() == path.size() {
-                        NextPc::Uniform(target)
-                    } else {
-                        NextPc::Branch { takers, target }
-                    }
-                }
+                    fall_through
+                };
+                let next = path.eval_split(|t| if t.eval_branch(instruction) { target } else { fall_through });
+
+                // TODO: Specify policy over which path should be the active one. passing for now.
+                let active_pc = if next.pcs().any(|pc| pc == fall_through) { fall_through } else { target };
+                (next, active_pc)
             },
             Jal { rd, imm } => {
                 let target = path.pc_plus(imm)?;
                 for t in path.threads() {
                     effects.push((t.thread_id, vec![Effect::WriteX { rd, value: fall_through }]));
                 }
-                NextPc::Uniform(target)
+                uniform(target)
             },
             Jalr { rd, .. } => {
-                let targets = path
-                    .threads()
-                    .map(|t| t.eval_jalr(instruction).map(|target| (t.thread_id, target)))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut targets = [0; THREADS_PER_WARP];
                 for t in path.threads() {
+                    targets[t.thread_id] = t.eval_jalr(instruction)?;
                     effects.push((t.thread_id, vec![Effect::WriteX { rd, value: fall_through }]));
                 }
-                NextPc::Jalr(targets)
+                let next = path.eval_split(|t| targets[t.thread_id]);
+
+                // TODO: Specify policy over which path should be the active one. The last part for now.
+                //       A not-unreasonable policy is leader's path.
+                let active_pc = next.pcs().next_back().expect("a split has at least one part");
+                (next, active_pc)
             },
 
             Lw { .. } | Flw { .. } | Lb { .. } | Lh { .. } | Lbu { .. } | Lhu { .. } => {
@@ -243,7 +233,7 @@ impl Warp {
                     let access = t.new_mem_access(instruction)?;
                     effects.push((t.thread_id, vec![t.eval_load(access, address_space)]));
                 }
-                NextPc::Uniform(fall_through)
+                uniform(fall_through)
             },
 
             Sw { .. } | Fsw { .. } | Sb { .. } | Sh { .. } => {
@@ -261,7 +251,7 @@ impl Warp {
                 for (t, access) in accesses {
                     stores.push(t.eval_store(access, address_space)?);
                 }
-                NextPc::Uniform(fall_through)
+                uniform(fall_through)
             },
             Binit { .. } | Bsync { .. } | Yield => todo!("barriers and yield"),
             Fence => todo!("fence"),
@@ -273,17 +263,17 @@ impl Warp {
                 for t in path.threads() {
                     effects.push((t.thread_id, t.eval_other(pc, instruction)?));
                 }
-                NextPc::Uniform(fall_through)
+                uniform(fall_through)
             }
         };
 
-        Ok(Step { pc, effects, stores, next })
+        Ok(Step { pc, effects, stores, split: next, active_pc })
     }
 
     /// Applies `step`, which [`Warp::eval`] must have computed from this warp
     /// and `address_space` as they are now: nothing may step in between.
     pub fn commit(&mut self, step: Step, address_space: &mut AddressSpace) {
-        let Step { pc, effects, stores, next } = step;
+        let Step { pc, effects, stores, split: next, active_pc } = step;
         let mut path = self.active_path.take().unwrap();
         debug_assert_eq!(path.pc(), pc, "a step commits only to the state it was computed from");
 
@@ -294,58 +284,14 @@ impl Warp {
             address_space.commit_store(s);
         }
 
-        match next {
-            NextPc::Uniform(pc) => {
-                path.set_pc(pc);
-                self.active_path = Some(path);
-            },
-            NextPc::Branch { takers, target } => {
-                let SplitResult::Divergence { mut taking, mut passing } = path.split(|t| takers.contains(&t.thread_id)) else {
-                    unreachable!("a branch with uniform outcome is NextPc::Uniform");
-                };
-                taking.set_pc(target);
-                passing.inc_pc(4);
-
-                // TODO: Specify policy over which path should be the active one. passing for now.
-                self.paused_paths.push(taking);
-                self.active_path = Some(passing);
-            },
-            NextPc::Jalr(targets) => {
-                let pcs: [Option<u32>; THREADS_PER_WARP] = array::from_fn(|tid| {
-                    targets.iter().find(|&&(i, _)| i == tid).map(|&(_, target)| target)
-                });
-
-                let mut committed_paths = Vec::with_capacity(THREADS_PER_WARP);
-                let mut maybe_next_path = Some(path);
-
-                while let Some(next_path) = maybe_next_path.take() {
-                    let leader_pc = pcs[next_path.leader_id()].unwrap();
-                    use SplitResult::*;
-                    match next_path.split(|t| pcs[t.thread_id].unwrap() == leader_pc) {
-                        AllTaking(mut path) => {
-                            path.set_pc(leader_pc);
-                            committed_paths.push(path);
-                        },
-                        AllPassing(_) => unreachable!(),
-                        Divergence { mut taking, passing } => {
-                            taking.set_pc(leader_pc);
-                            committed_paths.push(taking);
-
-                            maybe_next_path = Some(passing);
-                        },
-                    }
-                }
-
-                // TODO: Specify policy over which path should be the active one. pop for now.
-                //       A not-unreasonable policy is leader's path. This would involve switching from Vec to VecDeque, and using pop_front
-
-                // Using expect and rewrapping it in Some; just to make sure it is in fact valid.
-                self.active_path = Some(committed_paths.pop().expect("No paths committed?!"));
-                for p in committed_paths {
-                    self.paused_paths.push(p);
-                };
-            },
+        for p in path.commit_split(next) {
+            if p.pc() == active_pc {
+                self.active_path = Some(p);
+            } else {
+                self.paused_paths.push(p);
+            }
         }
+        assert!(self.active_path.is_some(), "a step leaves the warp with an active path");
     }
 }
 
@@ -696,6 +642,21 @@ mod tests {
             assert_eq!(warp.path(tid).pc(), expected_pc, "thread {tid}");
         }
         assert_eq!(addrs, addrs_before);
+    }
+
+    #[test]
+    fn a_branch_to_the_next_instruction_keeps_one_path() {
+        // A path splits only where its threads' next PCs differ (CONTRACT.md
+        // §2, "Execution"), and here both outcomes go to pc + 4.
+        let mut addrs = rom_of(&[0x00029263]); // bne x5, x0, 4
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, (t.thread_id % 2) as u32);
+        }
+        warp.step(&mut addrs).unwrap();
+
+        assert_eq!(warp.all_paths().count(), 1);
+        assert_eq!(warp.active_path().pc(), 4);
     }
 
     #[test]
