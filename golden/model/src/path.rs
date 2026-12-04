@@ -19,16 +19,6 @@ impl Split {
     }
 }
 
-/// How other paths combine into a path. [`Path::eval_merge`] computes it without
-/// changing any path, and [`Path::commit_merge`] applies it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Merge {
-    /// The PC the paths share.
-    pc: u32,
-    /// The IDs of the threads that join the path, in the order they join.
-    joining: Vec<usize>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Path {
     threads: Vec<Box<Thread>>,
