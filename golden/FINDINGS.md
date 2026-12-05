@@ -38,6 +38,9 @@ undecided either way — `CONTRACT.md` §2.)
 Found 2026-11-06. Checked: `ss/kernels/nearn.c:22`, `ss/kernels/nearn.c:46-55`.
 Status: **kept on purpose** — the maintainer left it, with a comment, as a test
 the model's determinacy check must catch (`CONTRACT.md` §1). Do not fix it.
+**Superseded 2026-12-05:** the spec is now deterministic (`CONTRACT.md` §1), so
+there is no determinacy check for it to test; under the new rules `nearn` ends
+as `illegal` at this store anyway (F8).
 
 Every thread executes `*result_dist = 0xFFFFFFFF;` at the start, with no barrier
 between that store and the final update under `mutex`. If one warp finishes and
@@ -51,6 +54,10 @@ Found 2026-11-06. Checked: `ss/kernels/spmc.c:51`, `ss/kernels/spmc.c:17-24`,
 `ss/kernels/spmc.c:31-33`.
 Status: **kept on purpose** — like F4, a test the model's determinacy check must
 catch. Do not fix it.
+**Superseded 2026-12-05:** the spec is now deterministic, and a warp starting
+late is no longer a valid schedule: warps take turns in order of ID
+(`CONTRACT.md` §2, Scheduling). Under the new rules `spmc` ends as `illegal` at
+this store anyway (F8).
 
 Every thread executes `data_idx = -1;` before calling `producer()` or
 `consumer()`, with no barrier. If a thread executes that store after the producer
@@ -105,3 +112,41 @@ Both patterns fix only funct3[2] (`0??`), so they also match funct3 = 011,
 which RISC-V assigns to neither FSGNJ\[N|X\].S (000/001/010) nor
 FEQ/FLT/FLE.S (010/001/000). The RTL decodes such a word as one of those
 instructions. The model's decoder does not decode it.
+
+## F8 — The previous corpus breaks the new variant's rules
+
+Found 2026-12-05. Checked: `ss/crt0.s`, `ss/kernels/nearn.c`,
+`ss/kernels/spmc.c`, `ss/kernels/ping_pong.c`, `ss/src/mutex.c`,
+`ss/src/hpm.c` and `ss/generate.sh:20`, against `CONTRACT.md` §2 as amended
+2026-12-05; and `nearn` built with the flags of `ss/generate.sh` into a scratch
+directory, with `main` disassembled.
+
+`ss/` is to be rewritten (`AGENTS.md` §1), so this lists what the rewrite has
+to change. Under the current rules every `ss/` kernel ends as `illegal` in
+`crt0.s`, before it reaches `main`.
+
+- **Whole-warp store conflicts.** `crt0.s:32` and `crt0.s:44` copy `.data` and
+  clear `.bss` with an address that depends only on the warp ID
+  (`crt0.s:25-27`, `crt0.s:40`), so every thread of a warp stores to the same
+  word in one lockstep instruction; `crt0.s:56` and `crt0.s:67` do the same for
+  the thread-local sections. Two threads of one lockstep instruction storing to
+  overlapping bytes is illegal (`CONTRACT.md` §2). The same pattern opens
+  `nearn.c:22` (`sw s2,-2028(a5)` at `main+0x20` in the build), `spmc.c:51`, and
+  the loop at `ping_pong.c:29`.
+- **One stack for every thread.** `crt0.s:21` gives every thread the same `sp`,
+  which relied on the previous variant's per-thread memory; the new variant does
+  not assume it (`CONTRACT.md` §2, Memory). Threads of a warp share one stack,
+  so a lockstep store to it is a store conflict.
+- **Registers read before they are written.** Before `jal main`
+  (`crt0.s:76`), `crt0.s` writes only `gp`, `tp`, `sp`, `s0`, `s1` and
+  `t0`–`t3`. In the build, `main`'s prologue saves `s2`, `s3`, `s7` and `s9`
+  (`sw s2,64(sp)` at `main+0x4` onwards), which nothing has written. Reading a
+  register before writing it is illegal (`CONTRACT.md` §2, Initial state), so
+  start-up code has to write every register a callee may save.
+- **LR/SC.** `src/mutex.c:10-12` builds the mutex that `nearn` and `spmc` use
+  from `lr.w` and `sc.w.aq`; the new variant has neither A nor Zalrsc
+  (`CONTRACT.md` §2, Synchronisation). The `-march` string at `generate.sh:20`
+  still names `zalrsc`.
+- **Timing CSRs.** `src/hpm.c` reads `cycle`, `instret`, `hpmcounter3` and
+  `hpmcounter4` (lines 7-35), and `crt0.s` calls `log_hpms` after `main`. How
+  the timing CSRs work in this variant is TBD (`CONTRACT.md` §2, Open).
