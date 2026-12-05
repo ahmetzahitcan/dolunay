@@ -10,8 +10,8 @@ New here? Read in this order:
    what is decided and what is open, the inputs it may trust, the observation
    format, and the environment. **Authoritative.**
 2. [`AGENTS.md`](AGENTS.md) — working rules and a map of every document here.
-3. [`spec/`](spec/) — Dolunay's specification documents; only a draft of the
-   execution model exists.
+3. [`spec/`](spec/) — Dolunay's specification documents: the ISA and the
+   execution model, both approved with TBD sections.
 4. [`FINDINGS.md`](FINDINGS.md) — problems found outside `golden/`, waiting to
    be reported.
 
@@ -20,12 +20,12 @@ New here? Read in this order:
 | | |
 |---|---|
 | Machine modelled | the **next** variant: threads in lockstep per path, the PC rule, whole-warp finishing, scratchpad + DMA, barrier logic under revision |
-| Specification | RISC-V standard + [`spec/`](spec/); only a draft of the execution model. ISA restrictions decided: F with static rounding, no A or Zalrsc, 32-bit instructions only |
+| Specification | RISC-V standard + [`spec/`](spec/): the ISA and the execution model, approved; barriers, `fence`, the timing CSRs, the warp-level data instructions and atomics, and the memory map are TBD |
 | Design | the model executes the spec literally; a program of its own, in Rust |
-| Code | **a skeleton** — the Rust package in `model/`, linked against Berkeley SoftFloat: the decoder; the RV32I and F semantics; a machine of warps stepped one instruction of the active path at a time; branches and `jalr` splitting the active path by next PC; `lw`, `flw`, `lb`, `lbu`, `lh`, `lhu`, `sb`, `sh`, `sw`, and `fsw`, atomic per instruction, with store conflicts illegal; reads of unwritten registers illegal; `fence` as a no-op; warps taking turns in order of ID; read-only inspectors over a machine. No barriers, `yield`, `wdone` or CSRs yet |
+| Code | **a skeleton** — the Rust package in `model/`, linked against Berkeley SoftFloat: the decoder; the RV32I and F semantics; a machine of warps stepped one instruction of the active path at a time; branches and `jalr` splitting the active path by next PC; `lw`, `flw`, `lb`, `lbu`, `lh`, `lhu`, `sb`, `sh`, `sw`, and `fsw`, atomic per instruction, with store conflicts illegal; reads of unwritten registers illegal; the CSRs and the Zicsr instructions; `yield` and `wdone`; warps taking turns in order of ID, skipping a finished warp; read-only inspectors over a machine. Barriers, `fence` and the timing CSRs are `todo!()`, TBD in the spec |
 | Memory | a 4 KiB ROM at address 0 and a temporary debug region that prints its accesses (labelled in the code as not part of the spec, to be removed); no scratchpad or DMA yet. **While it exists, the debug region contradicts `CONTRACT.md` §2**: no memory-mapped I/O, no access with a side effect beyond the read or write |
 | Kernel build | the previous variant's kernels, to be rewritten; the build scripts call `riscv32-unknown-elf-*`, and each machine supplies shims (`CONTRACT.md` §5) |
-| Geometry | **undecided** — defined in one place (`model/src/geometry.rs`), assumed nowhere else; threads per warp and warps per machine are placeholders there, next to the initial PC |
+| Geometry | **undecided** — defined in one place (`model/src/geometry.rs`), assumed nowhere else; threads per warp, warps per machine and the initial PC are placeholders there |
 
 ## Building and running
 
@@ -40,8 +40,8 @@ cargo test
 There is nothing to run yet. The tests check that SoftFloat is linked with its
 RISC-V specialization and keeps its state per host thread, the floating-point
 and integer semantics, that the decoder handles a few hand-encoded words, a
-thread's registers and flags, warp runs including `lw`/`sw` and store conflicts,
-stepping the machine, and the inspectors.
+thread's registers and flags, the CSRs, warp runs including `lw`/`sw`, store
+conflicts, `yield` and `wdone`, stepping the machine, and the inspectors.
 
 ## Next steps
 
@@ -51,11 +51,7 @@ In order; each is a small step to discuss before it is coded.
    holding the path's leader staying active and the others queued; the PC rule
    checked at `bsync` is not. Its open rule, `bsync`'s release, stays a knob
    whose default the maintainer approves.
-2. **The first ISA document in [`spec/`](spec/)**, with the maintainer: `yield`,
-   `wdone`, the warp-id and thread-id CSRs, and the decided restrictions: F with static
-   rounding, no A or Zalrsc, 32-bit instructions only. Barriers, `yield`,
-   `wdone` and the CSR instructions stay `todo!()` until it is approved.
-3. **Later, in any order:** the observation writer (`CONTRACT.md` §4);
+2. **Later, in any order:** the observation writer (`CONTRACT.md` §4);
    SoftFloat behind an interface; the output descriptor format, and the
    request to the RTL owner.
 

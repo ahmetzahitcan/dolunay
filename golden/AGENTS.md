@@ -19,7 +19,7 @@ choices an agent made on the way. When something is not settled, ask (§5).
 |---|---|---|
 | [`AGENTS.md`](AGENTS.md) | these working rules | binding on agents |
 | [`CONTRACT.md`](CONTRACT.md) | what the model is, guarantees, decided vs. open, inputs, observation format | **authoritative** |
-| [`spec/`](spec/) | Dolunay's specification documents: the ISA and the execution model. Only a draft of the execution model exists | **authoritative** once approved; a draft is not |
+| [`spec/`](spec/) | Dolunay's specification documents: the ISA and the execution model, both approved with TBD sections | **authoritative** once approved; a draft is not |
 | [`README.md`](README.md) | orientation, status, how to build and run, what to do next | informative |
 | [`FINDINGS.md`](FINDINGS.md) | disagreements and defects found outside `golden/`, to be reported | informative; append to it |
 
@@ -142,9 +142,10 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     stores, and the next PCs) without changing anything, then `Warp::commit`,
     which applies it; so an illegal instruction changes nothing
     (`CONTRACT.md` §1, guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
-    are in, with two threads storing to overlapping bytes illegal; `fence`
-    does nothing; barriers, `yield`, `wdone` and CSRs are `todo!()`, so tests
-    zero `fflags` through a test-only `Thread::zero_fflags`. After a split, the part
+    are in, with two threads storing to overlapping bytes illegal. The CSR
+    instructions (`Thread::eval_csr`), `yield` and `wdone` are in; barriers,
+    `fence` and the timing CSRs are `todo!()`, because the spec leaves them
+    TBD. After a split, the part
     holding the path's leader (its thread with the lowest ID) stays active,
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).
@@ -153,26 +154,28 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     spec; while it exists it contradicts `CONTRACT.md` §2 ("no access has a
     side effect beyond reading or writing it").
   - `src/machine.rs`: a `Machine` owns the warps and the address space, and
-    gives every warp one turn in order of ID (`step_all`), passing the
-    address space into `Warp::step`.
+    gives every warp one turn in order of ID (`step_all`), skipping a warp
+    that has executed `wdone`, and passing the address space into
+    `Warp::step`.
   - `src/inspector.rs`: read-only views of a machine, which take it by value
     so it cannot step while inspected, and iterate in ID order.
   - `src/illegal.rs`: the illegal acts the model detects, which end a run as
     `illegal`.
   - `src/geometry.rs`: the one place geometry is defined (§4): threads per
-    warp and warps per machine, both at placeholder values, and the initial
-    PC.
+    warp, warps per machine and the initial PC, all at placeholder values.
 
   The previous designs' code is in git history (the Zig one up to the commit
   that replaced it, the Renode-hosted one under the tag `archive/renode`); do
   not restore it.
-- There is no custom instruction yet.
+- The custom instructions are `yield` and `wdone` (`spec/ISA.md` §4);
+  `binit` and `bsync` are placeholders with the previous variant's encodings.
 - How to build is in [`README.md`](README.md#building-and-running). The tests
   check that SoftFloat is linked with its RISC-V specialization and keeps its
   state per host thread, the F semantics, the decoder on hand-encoded words, a
-  thread's registers and flags, warp runs including `lw`/`sw` and store
-  conflicts, stepping the machine, and the inspectors. Say how many tests ran
-  and passed; do not claim a run you did not see.
+  thread's registers and flags, the CSRs, warp runs including `lw`/`sw`,
+  store conflicts, `yield` and `wdone`, stepping the machine, and the
+  inspectors. Say how many tests ran and passed; do not claim a run you did
+  not see.
 
 ## 7. Building and running — the traps
 

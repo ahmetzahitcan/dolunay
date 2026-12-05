@@ -2,9 +2,9 @@
 //! `decode`.
 //!
 //! Started from control_unit/generate.py's output for control_unit.csv; now
-//! maintained by hand. Rows for custom instructions are the previous variant's
-//! encodings: placeholders until `golden/spec/` specifies them
-//! (golden/CONTRACT.md §3).
+//! maintained by hand. Custom instructions are encoded as golden/spec/ISA.md §4
+//! gives them; `binit` and `bsync` are the previous variant's encodings, which
+//! are placeholders until the spec specifies them (golden/CONTRACT.md §3).
 //!
 //! Register operands and `rm` are 5- and 3-bit fields held in a `u8`; only
 //! `decode` builds them, from the bits of the word.
@@ -33,7 +33,8 @@ impl Csr {
     pub const FFLAGS: Csr = Csr(0x001);
     pub const FRM: Csr = Csr(0x002);
     pub const FCSR: Csr = Csr(0x003);
-    // RISC-V unprivileged ISA, "Zicntr" / "Zihpm".
+    // RISC-V unprivileged ISA, "Zicntr" / "Zihpm". How they work is TBD
+    // (golden/spec/ISA.md §3).
     pub const CYCLE: Csr = Csr(0xC00);
     pub const TIME: Csr = Csr(0xC01);
     pub const INSTRET: Csr = Csr(0xC02);
@@ -44,13 +45,18 @@ impl Csr {
     pub const INSTRETH: Csr = Csr(0xC82);
     pub const HPMCOUNTER3H: Csr = Csr(0xC83);
     pub const HPMCOUNTER4H: Csr = Csr(0xC84);
-    // RISC-V privileged ISA, "Machine Hart ID Register".
-    pub const MHARTID: Csr = Csr(0xF14);
-    // Placeholders: the previous variant's custom CSRs (control_unit.csv's
-    // CSR_XWARPID, CSR_XTHRID, CSR_XROLE), until `golden/spec/` specifies them.
+    // golden/spec/ISA.md §3.
     pub const XWARPID: Csr = Csr(0xCC0);
     pub const XTHRID: Csr = Csr(0xCC1);
     pub const XROLE: Csr = Csr(0xCC2);
+    pub const XTHRCNT: Csr = Csr(0xCC3);
+    pub const XWARPCNT: Csr = Csr(0xCC4);
+
+    /// Whether this is one of Zicntr's or Zihpm's counters, `cycle` to
+    /// `hpmcounter31h` (RISC-V unprivileged ISA, "Zicntr" / "Zihpm").
+    pub fn is_timing(self) -> bool {
+        matches!(self.0, 0xC00..=0xC1F | 0xC80..=0xC9F)
+    }
 }
 
 fn sext(value: u32, bits: u32) -> u32 {
@@ -138,9 +144,11 @@ pub enum Instruction {
     Sw { rs1: u8, rs2: u8, imm: u32 },
     Fsw { rs1: u8, rs2: u8, rm: u8, imm: u32 },
 
-    // Barrier operations
+    // Barrier operations: placeholders, TBD (golden/spec/ISA.md §4)
     Binit { rs1: u8, imm: u32 },
     Bsync { rs1: u8, imm: u32 },
+
+    // golden/spec/ISA.md §4
     Yield,
 
     // CSR operations (RISC-V unprivileged ISA, "Zicsr")
@@ -151,15 +159,16 @@ pub enum Instruction {
     Csrrsi { rd: u8, uimm: u8, csr: Csr },
     Csrrci { rd: u8, uimm: u8, csr: Csr },
 
-    // FENCE operations (NOP)
+    // FENCE, and every other MISC-MEM word with funct3 = 000; what it does is
+    // TBD (golden/spec/ISA.md §2)
     Fence,
 
     // Zicond operations
     CzeroEqz { rd: u8, rs1: u8, rs2: u8 },
     CzeroNez { rd: u8, rs1: u8, rs2: u8 },
 
-    // Done signal (slti x0, x0, 0)
-    Wdone { imm: u32 },
+    // golden/spec/ISA.md §4
+    Wdone,
 
     // Floating non-FMA ADDMUL
     FaddS { rd: u8, rs1: u8, rs2: u8, rm: u8 },
@@ -198,11 +207,13 @@ pub enum Instruction {
 pub fn decode(w: u32) -> Option<Instruction> {
     use Instruction::*;
 
+    // custom-0, funct3 = 100 and 000, every other field zero
+    // (golden/spec/ISA.md §4).
     if w == 0x0000400b {
         return Some(Yield);
     }
-    if w == 0x00002013 {
-        return Some(Wdone { imm: imm_i(w) });
+    if w == 0x0000000b {
+        return Some(Wdone);
     }
     if w & 0xfff0707f == 0xe0001053 {
         return Some(FclassS { rd: reg(w, 7), rs1: reg(w, 15), rm: funct3(w) });
@@ -476,10 +487,18 @@ mod tests {
     }
 
     #[test]
-    fn the_more_specific_of_two_overlapping_patterns_wins() {
-        // slti x0, x0, 0 matches both SLTI and the CSV's WDONE row.
-        assert_eq!(decode(0x00002013), Some(Wdone { imm: 0 }));
-        assert_eq!(decode(0x00002093), Some(Slti { rd: 1, rs1: 0, imm: 0 }));
+    fn wdone_and_yield_are_single_custom_0_words() {
+        // golden/spec/ISA.md §4: any other field nonzero is not the instruction.
+        assert_eq!(decode(0x0000000B), Some(Wdone));
+        assert_eq!(decode(0x0000400B), Some(Yield));
+        assert_eq!(decode(0x0000008B), None); // wdone with rd = 1
+        assert_eq!(decode(0x0010400B), None); // yield with imm = 1
+    }
+
+    #[test]
+    fn slti_x0_x0_0_is_slti() {
+        // The previous variant's wdone; a RISC-V HINT, so an ordinary slti here.
+        assert_eq!(decode(0x00002013), Some(Slti { rd: 0, rs1: 0, imm: 0 }));
     }
 
     #[test]
@@ -488,8 +507,8 @@ mod tests {
     }
 
     #[test]
-    fn csrr_x1_mhartid_is_csrrs_with_rs1_x0() {
-        assert_eq!(decode(0xF14020F3), Some(Csrrs { rd: 1, rs1: 0, csr: Csr::MHARTID }));
+    fn csrr_x1_xwarpid_is_csrrs_with_rs1_x0() {
+        assert_eq!(decode(0xCC0020F3), Some(Csrrs { rd: 1, rs1: 0, csr: Csr::XWARPID }));
     }
 
     #[test]

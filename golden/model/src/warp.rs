@@ -3,7 +3,7 @@ use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::Illegal;
 use crate::path::{Path, Split};
-use crate::thread::{Effect, MemoryAccess, Thread};
+use crate::thread::{CsrContext, Effect, MemoryAccess, Thread};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warp {
@@ -13,6 +13,9 @@ pub struct Warp {
     /// index 0, runs next.
     paused_paths: Vec<Path>,
     active_path: Option<Path>,
+    /// Whether the warp has executed `wdone`: it then takes no more turns
+    /// (spec/EXECUTION-MODEL.md §3).
+    done: bool,
 }
 
 // Constructors
@@ -23,7 +26,13 @@ impl Warp {
             blocked_paths: Vec::with_capacity(THREADS_PER_WARP - 1),
             paused_paths: Vec::with_capacity(THREADS_PER_WARP - 1),
             active_path: Some(Path::new(INITIAL_PC, (0..THREADS_PER_WARP).map(|tid| Box::new(Thread::new(tid))).collect())),
+            done: false,
         }
+    }
+
+    /// Whether the warp has executed `wdone`.
+    pub fn is_done(&self) -> bool {
+        self.done
     }
 }
 
@@ -162,6 +171,19 @@ pub struct Step {
     split: Split,
     /// The PC in `next` whose part is the next active path.
     active_pc: u32,
+    /// What the instruction does to the warp's paths after the split, if
+    /// anything.
+    control: Option<Control>,
+}
+
+/// What `yield` and `wdone` do to the warp (spec/EXECUTION-MODEL.md §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    /// The active path goes to the back of the queue of paused paths, and the
+    /// path at the front becomes active.
+    Yield,
+    /// The warp finishes.
+    Finish,
 }
 
 // Execution methods
@@ -177,6 +199,7 @@ impl Warp {
     /// Computes what the next instruction of the active path does, or the
     /// illegal act it commits, from the warp and `address_space` as they are.
     pub fn eval(&self, address_space: &AddressSpace) -> Result<Step, Illegal> {
+        assert!(!self.done, "a warp that has executed wdone takes no more turns");
         let path = self.active_path();
         let pc = path.pc();
         let fall_through = path.pc_plus(4).expect("an aligned PC plus 4 is aligned");
@@ -185,6 +208,7 @@ impl Warp {
 
         let mut effects = Vec::with_capacity(path.size());
         let mut stores = Vec::new();
+        let mut control = None;
 
         // Every thread goes to `pc`, and the path stays whole.
         let uniform = |pc| path.eval_split(|_| pc);
@@ -250,8 +274,27 @@ impl Warp {
                 }
                 uniform(fall_through)
             },
-            Binit { .. } | Bsync { .. } | Yield => todo!("barriers and yield"),
-            Wdone { .. } => todo!("wdone"),
+            Csrrw { .. } | Csrrs { .. } | Csrrc { .. } | Csrrwi { .. } | Csrrsi { .. } | Csrrci { .. } => {
+                let context = CsrContext { warp_id: self.warp_id, leader_id: path.leader_id() };
+                for t in path.threads() {
+                    effects.push((t.thread_id, t.eval_csr(instruction, context)?));
+                }
+                uniform(fall_through)
+            },
+
+            Yield => {
+                control = Some(Control::Yield);
+                uniform(fall_through)
+            },
+            Wdone => {
+                // spec/EXECUTION-MODEL.md §2, "Finishing".
+                if path.size() != THREADS_PER_WARP {
+                    return Err(Illegal::PartialWdone);
+                }
+                control = Some(Control::Finish);
+                uniform(fall_through)
+            },
+            Binit { .. } | Bsync { .. } => todo!("barriers: TBD (spec/ISA.md §4)"),
 
             // Every other instruction is executed by each thread of the active
             // path on its own state.
@@ -266,13 +309,13 @@ impl Warp {
         // The part holding the leader continues (spec/EXECUTION-MODEL.md §2).
         let active_pc = next.pc_of(path.leader_id());
 
-        Ok(Step { pc, effects, stores, split: next, active_pc })
+        Ok(Step { pc, effects, stores, split: next, active_pc, control })
     }
 
     /// Applies `step`, which [`Warp::eval`] must have computed from this warp
     /// and `address_space` as they are now: nothing may step in between.
     pub fn commit(&mut self, step: Step, address_space: &mut AddressSpace) {
-        let Step { pc, effects, stores, split: next, active_pc } = step;
+        let Step { pc, effects, stores, split: next, active_pc, control } = step;
         let mut path = self.active_path.take().unwrap();
         debug_assert_eq!(path.pc(), pc, "a step commits only to the state it was computed from");
 
@@ -293,6 +336,18 @@ impl Warp {
             }
         }
         assert!(self.active_path.is_some(), "a step leaves the warp with an active path");
+
+        match control {
+            None => {}
+            // With no paused path, `yield` does nothing.
+            Some(Control::Yield) if self.paused_paths.is_empty() => {}
+            Some(Control::Yield) => {
+                let front = self.paused_paths.remove(0);
+                let yielded = self.active_path.replace(front).expect("checked above");
+                self.paused_paths.push(yielded);
+            }
+            Some(Control::Finish) => self.done = true,
+        }
     }
 }
 
@@ -323,6 +378,16 @@ mod tests {
     const SH_X6_0_X5: u32 = 0x00629023; // sh x6, 0(x5)
     const SW_X6_0_X5: u32 = 0x0062A023; // sw x6, 0(x5)
     const FSW_F6_0_X5: u32 = 0x0062A027; // fsw f6, 0(x5)
+
+    // Zicsr encodings (RISC-V unprivileged ISA, "Zicsr") and Dolunay's
+    // (spec/ISA.md §3–§4), checked in `csr_and_custom_words_decode_as_written`.
+    const CSRWI_FFLAGS_0: u32 = 0x00105073; // csrrwi x0, fflags, 0
+    const CSRR_X1_XWARPID: u32 = 0xCC0020F3; // csrrs x1, xwarpid, x0
+    const CSRR_X2_XTHRID: u32 = 0xCC102173; // csrrs x2, xthrid, x0
+    const CSRR_X3_XROLE: u32 = 0xCC2021F3; // csrrs x3, xrole, x0
+    const YIELD: u32 = 0x0000400B;
+    const WDONE: u32 = 0x0000000B;
+    const BNE_X5_X0_12: u32 = 0x00029663; // bne x5, x0, 12
 
     /// Where the load tests put one data word per thread, clear of the code.
     const DATA: u32 = 0x100;
@@ -362,6 +427,19 @@ mod tests {
         assert_eq!(decode(SH_X6_0_X5), Some(Sh { rs1: 5, rs2: 6, imm: 0 }));
         assert_eq!(decode(SW_X6_0_X5), Some(Sw { rs1: 5, rs2: 6, imm: 0 }));
         assert_eq!(decode(FSW_F6_0_X5), Some(Fsw { rs1: 5, rs2: 6, imm: 0, rm: 2 }));
+    }
+
+    #[test]
+    fn csr_and_custom_words_decode_as_written() {
+        use control_unit::{decode, Csr};
+        use Instruction::{Bne, Csrrs, Csrrwi, Wdone, Yield};
+        assert_eq!(decode(CSRWI_FFLAGS_0), Some(Csrrwi { rd: 0, uimm: 0, csr: Csr::FFLAGS }));
+        assert_eq!(decode(CSRR_X1_XWARPID), Some(Csrrs { rd: 1, rs1: 0, csr: Csr::XWARPID }));
+        assert_eq!(decode(CSRR_X2_XTHRID), Some(Csrrs { rd: 2, rs1: 0, csr: Csr::XTHRID }));
+        assert_eq!(decode(CSRR_X3_XROLE), Some(Csrrs { rd: 3, rs1: 0, csr: Csr::XROLE }));
+        assert_eq!(decode(YIELD), Some(Yield));
+        assert_eq!(decode(WDONE), Some(Wdone));
+        assert_eq!(decode(BNE_X5_X0_12), Some(Bne { rs1: 5, rs2: 0, imm: 12 }));
     }
 
     #[test]
@@ -595,14 +673,14 @@ mod tests {
 
     #[test]
     fn an_illegal_instruction_changes_nothing() {
-        let mut addrs = rom_of(&[0x0010D0D3]); // fadd.s f1, f1, f1 with rm = 101
+        let mut addrs = rom_of(&[CSRWI_FFLAGS_0, 0x0010D0D3]); // fadd.s f1, f1, f1 with rm = 101
         let addrs_before = addrs.clone();
 
         let mut warp = Warp::new(0);
         for t in warp.threads_mut() {
             t.fregs.write(1, 0);
-            t.zero_fflags();
         }
+        warp.step(&mut addrs).unwrap();
         let before = warp.clone();
         assert_eq!(warp.step(&mut addrs), Err(Illegal::ReservedRoundingMode));
         assert_eq!(warp, before);
@@ -640,19 +718,99 @@ mod tests {
     }
 
     #[test]
-    fn fence_does_nothing_but_step_the_path() {
-        // CONTRACT.md §2, "Memory is sequentially consistent".
-        const FENCE_RW_RW: u32 = 0x0330000F;
-        assert_eq!(control_unit::decode(FENCE_RW_RW), Some(Instruction::Fence));
-        let mut addrs = rom_of(&[FENCE_RW_RW]);
-        let addrs_before = addrs.clone();
+    fn id_csrs_read_the_warp_and_the_thread() {
+        let mut addrs = rom_of(&[CSRR_X1_XWARPID, CSRR_X2_XTHRID]);
+        let mut warp = Warp::new(1);
+        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs).unwrap();
+        for tid in 0..THREADS_PER_WARP {
+            assert_eq!(warp.thread(tid).xregs.read(1), Some(1), "thread {tid}");
+            assert_eq!(warp.thread(tid).xregs.read(2), Some(tid as u32), "thread {tid}");
+        }
+    }
+
+    #[test]
+    fn xrole_is_zero_only_on_the_leader_of_the_path_that_reads_it() {
+        // Even threads read xrole in a path led by thread 0, then yield to the
+        // odd threads, which read it in a path led by thread 1.
+        if THREADS_PER_WARP < 2 {
+            return;
+        }
+        let mut addrs = rom_of(&[BNE_X5_X0_12, CSRR_X3_XROLE, YIELD, CSRR_X3_XROLE]);
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, (t.thread_id % 2) as u32);
+        }
+        for _ in 0..4 {
+            warp.step(&mut addrs).unwrap();
+        }
+        for tid in 0..THREADS_PER_WARP {
+            let leader = tid % 2;
+            assert_eq!(warp.thread(tid).xregs.read(3), Some((tid != leader) as u32), "thread {tid}");
+        }
+    }
+
+    // `yield` and `wdone` (spec/EXECUTION-MODEL.md §2).
+
+    #[test]
+    fn yield_with_no_paused_path_only_steps_the_path() {
+        let mut addrs = rom_of(&[YIELD]);
         let mut warp = Warp::new(0);
         let mut expected = warp.clone();
         expected.active_path_mut().set_pc(4);
-
         warp.step(&mut addrs).unwrap();
         assert_eq!(warp, expected);
-        assert_eq!(addrs, addrs_before);
+    }
+
+    #[test]
+    fn yield_puts_the_active_path_at_the_back_of_the_queue_and_runs_the_front() {
+        if THREADS_PER_WARP < 3 {
+            return;
+        }
+        // jalr splits the warp three ways, as in the jalr test below; the
+        // leader's part, at 0x110, yields.
+        let mut words = vec![0; 0x110 / 4 + 1];
+        words[0] = 0x008280E7; // jalr x1, 8(x5)
+        words[0x110 / 4] = YIELD;
+        let mut addrs = rom_of(&words);
+        let mut warp = Warp::new(0);
+        let x5 = [0x108, 0x100, 0x104];
+        for t in warp.threads_mut() {
+            t.xregs.write(5, x5[t.thread_id % 3]);
+        }
+        warp.step(&mut addrs).unwrap();
+        assert_eq!(active(&warp), (0, 0x110));
+        assert_eq!(paused(&warp), [(1, 0x108), (2, 0x10C)]);
+
+        warp.step(&mut addrs).unwrap();
+        assert_eq!(active(&warp), (1, 0x108));
+        assert_eq!(paused(&warp), [(2, 0x10C), (0, 0x114)]);
+    }
+
+    #[test]
+    fn wdone_finishes_the_warp() {
+        let mut addrs = rom_of(&[WDONE]);
+        let mut warp = Warp::new(0);
+        assert!(!warp.is_done());
+        warp.step(&mut addrs).unwrap();
+        assert!(warp.is_done());
+    }
+
+    #[test]
+    fn wdone_from_part_of_the_warp_is_illegal_and_changes_nothing() {
+        if THREADS_PER_WARP < 2 {
+            return;
+        }
+        // The even threads fall through to wdone; the odd ones wait at 12.
+        let mut addrs = rom_of(&[BNE_X5_X0_12, WDONE]);
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, (t.thread_id % 2) as u32);
+        }
+        warp.step(&mut addrs).unwrap();
+        let before = warp.clone();
+        assert_eq!(warp.step(&mut addrs), Err(Illegal::PartialWdone));
+        assert_eq!(warp, before);
     }
 
     /// Each paused path as (leader, PC), front of the queue first.

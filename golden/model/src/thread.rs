@@ -1,6 +1,7 @@
 use crate::address_space::{AddressSpace, Region, Store};
-use crate::control_unit::Instruction;
+use crate::control_unit::{Csr, Instruction};
 use crate::float;
+use crate::geometry::{THREADS_PER_WARP, WARPS_PER_MACHINE};
 use crate::illegal::Illegal;
 use crate::int_utils::{self, extract_alignment};
 
@@ -50,6 +51,24 @@ pub enum Effect {
     WriteX { rd: u8, value: u32 },
     WriteF { rd: u8, value: u32 },
     AccumulateFflags { flags: u8 },
+    WriteFflags { value: u8 },
+}
+
+/// What a CSR instruction reads from outside its thread (spec/ISA.md §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CsrContext {
+    pub warp_id: usize,
+    /// The leader of the active path: its thread with the lowest ID
+    /// (spec/EXECUTION-MODEL.md §1).
+    pub leader_id: usize,
+}
+
+/// How a CSR instruction combines its operand with the CSR's old value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CsrOp {
+    Write,
+    Set,
+    Clear,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,12 +150,6 @@ impl Thread {
     /// The thread's `fflags`, or `None` if it has not written them.
     pub fn fflags(&self) -> Option<u8> {
         self.fflags
-    }
-
-    /// Writes zero to `fflags`. Test-only, until the CSR instructions are in.
-    #[cfg(test)]
-    pub(crate) fn zero_fflags(&mut self) {
-        self.fflags = Some(0);
     }
 
     /// Reads xr as an instruction does.
@@ -301,6 +314,7 @@ impl Thread {
                 Effect::AccumulateFflags { flags } => {
                     *self.fflags.as_mut().expect("eval checks that fflags was written") |= flags
                 }
+                Effect::WriteFflags { value } => self.fflags = Some(value),
             }
         }
     }
@@ -399,21 +413,16 @@ impl Thread {
             FmvXW { rd, rs1, .. } => to_x(rd, f(rs1)?),
             FmvWX { rd, rs1, .. } => to_f(rd, x(rs1)?),
 
-            Csrrw { .. } | Csrrs { .. } | Csrrc { .. } | Csrrwi { .. } | Csrrsi { .. } | Csrrci { .. } => {
-                todo!("CSR instructions")
-            }
-
-            // Memory is sequentially consistent, so a fence orders nothing
-            // (CONTRACT.md §2, "Memory is sequentially consistent").
-            Fence => Vec::new(),
+            Fence => todo!("fence: TBD (spec/ISA.md §2)"),
 
             // These instructions must be dealt with within the warp!
             Beq { .. } | Bne { .. } | Blt { .. } | Bge { .. } | Bltu { .. } | Bgeu { .. }
             | Jal { .. } | Jalr { .. }
             | Lb { .. } | Lh { .. } | Lw { .. } | Lbu { .. } | Lhu { .. } | Flw { .. }
             | Sb { .. } | Sh { .. } | Sw { .. } | Fsw { .. }
+            | Csrrw { .. } | Csrrs { .. } | Csrrc { .. } | Csrrwi { .. } | Csrrsi { .. } | Csrrci { .. }
             | Binit { .. } | Bsync { .. } | Yield
-            | Wdone { .. } => unreachable!("{instruction:?} is not valid for eval_other"),
+            | Wdone => unreachable!("{instruction:?} is not valid for eval_other"),
         };
 
         // An instruction that can raise a flag accrues it into fflags, so it
@@ -423,6 +432,81 @@ impl Thread {
             return Err(Illegal::UnwrittenRegister);
         }
         Ok(effects)
+    }
+
+    /// Evaluates a Zicsr instruction on this thread, without changing it.
+    ///
+    /// Panics: If `instruction` is not a CSR instruction.
+    pub fn eval_csr(&self, instruction: Instruction, context: CsrContext) -> Result<Vec<Effect>, Illegal> {
+        use Instruction::*;
+        // Whether an instruction reads and writes its CSR is Zicsr's (RISC-V
+        // unprivileged ISA, "Zicsr", "CSR Instructions"; spec/ISA.md §3):
+        // csrrw and csrrwi read only if rd != x0, and always write; the others
+        // always read, and write only if rs1 != x0 or uimm != 0. `operand` is
+        // `None` when the instruction does not write.
+        let register = |rs1| if rs1 == 0 { Ok(None) } else { self.x(rs1).map(Some) };
+        let immediate = |uimm: u8| (uimm != 0).then_some(u32::from(uimm));
+        let (rd, csr, op, operand) = match instruction {
+            Csrrw { rd, rs1, csr } => (rd, csr, CsrOp::Write, Some(self.x(rs1)?)),
+            Csrrwi { rd, uimm, csr } => (rd, csr, CsrOp::Write, Some(u32::from(uimm))),
+            Csrrs { rd, rs1, csr } => (rd, csr, CsrOp::Set, register(rs1)?),
+            Csrrsi { rd, uimm, csr } => (rd, csr, CsrOp::Set, immediate(uimm)),
+            Csrrc { rd, rs1, csr } => (rd, csr, CsrOp::Clear, register(rs1)?),
+            Csrrci { rd, uimm, csr } => (rd, csr, CsrOp::Clear, immediate(uimm)),
+            _ => unreachable!("{instruction:?} is not a CSR instruction"),
+        };
+
+        let reads = op != CsrOp::Write || rd != 0;
+        let old = if reads { Some(self.read_csr(csr, context)?) } else { None };
+
+        let mut effects = Vec::new();
+        if let Some(old) = old {
+            effects.push(Effect::WriteX { rd, value: old });
+        }
+        if let Some(operand) = operand {
+            let new = match (op, old) {
+                (CsrOp::Write, _) => operand,
+                (CsrOp::Set, Some(old)) => old | operand,
+                (CsrOp::Clear, Some(old)) => old & !operand,
+                (_, None) => unreachable!("csrrs and csrrc always read"),
+            };
+            effects.push(write_csr(csr, new)?);
+        }
+        Ok(effects)
+    }
+
+    /// What reading `csr` gives on this thread (spec/ISA.md §3).
+    fn read_csr(&self, csr: Csr, context: CsrContext) -> Result<u32, Illegal> {
+        Ok(match csr {
+            // fcsr's frm field and bits 31:8 read as zero.
+            Csr::FFLAGS | Csr::FCSR => self.fflags.map(u32::from).ok_or(Illegal::UnwrittenRegister)?,
+            Csr::FRM => 0,
+            Csr::XWARPID => context.warp_id as u32,
+            Csr::XTHRID => self.thread_id as u32,
+            Csr::XROLE => u32::from(self.thread_id != context.leader_id),
+            Csr::XTHRCNT => THREADS_PER_WARP as u32,
+            Csr::XWARPCNT => WARPS_PER_MACHINE as u32,
+            csr if csr.is_timing() => todo!("timing CSRs: TBD (spec/ISA.md §3)"),
+            _ => return Err(Illegal::NoSuchCsr),
+        })
+    }
+}
+
+/// The effect of writing `value` to `csr` (spec/ISA.md §3).
+fn write_csr(csr: Csr, value: u32) -> Result<Effect, Illegal> {
+    // fflags is fcsr[4:0] (RISC-V unprivileged ISA, "F", "Floating-Point
+    // Control and Status Register").
+    let fflags = Effect::WriteFflags { value: (value & 0x1F) as u8 };
+    match csr {
+        Csr::FFLAGS => Ok(fflags),
+        // A nonzero frm field is illegal; bits 31:8 ignore writes.
+        Csr::FCSR if (value >> 5) & 0b111 != 0 => Err(Illegal::NonzeroFrm),
+        Csr::FCSR => Ok(fflags),
+        Csr::FRM | Csr::XWARPID | Csr::XTHRID | Csr::XROLE | Csr::XTHRCNT | Csr::XWARPCNT => {
+            Err(Illegal::ReadOnlyCsr)
+        }
+        csr if csr.is_timing() => todo!("timing CSRs: TBD (spec/ISA.md §3)"),
+        _ => Err(Illegal::NoSuchCsr),
     }
 }
 
@@ -436,6 +520,12 @@ mod tests {
     use crate::control_unit::Instruction::*;
     use crate::softfloat;
 
+    /// Warp 3, in a path led by thread 0.
+    const CONTEXT: CsrContext = CsrContext { warp_id: 3, leader_id: 0 };
+
+    /// `csrwi fflags, 0`, which writes `fflags` without reading it.
+    const ZERO_FFLAGS: Instruction = Csrrwi { rd: 0, uimm: 0, csr: Csr::FFLAGS };
+
     /// A thread that has written zero to every register and to `fflags`.
     fn test_thread() -> Thread {
         let mut t = Thread::new(0);
@@ -443,13 +533,20 @@ mod tests {
             t.xregs.write(r, 0);
             t.fregs.write(r, 0);
         }
-        t.zero_fflags();
+        csr(&mut t, ZERO_FFLAGS).unwrap();
         t
     }
 
     /// Executes and commits one instruction, as the warp does for each thread.
     fn step(t: &mut Thread, pc: u32, instruction: Instruction) -> Result<(), Illegal> {
         let effects = t.eval_other(pc, instruction)?;
+        t.commit(effects);
+        Ok(())
+    }
+
+    /// Executes and commits one CSR instruction in `CONTEXT`.
+    fn csr(t: &mut Thread, instruction: Instruction) -> Result<(), Illegal> {
+        let effects = t.eval_csr(instruction, CONTEXT)?;
         t.commit(effects);
         Ok(())
     }
@@ -550,15 +647,107 @@ mod tests {
         assert_eq!(t.eval_other(0, fadd), Err(Illegal::UnwrittenRegister));
         step(&mut t, 0, FsgnjS { rd: 2, rs1: 1, rs2: 1, rm: 0b000 }).unwrap();
 
-        t.zero_fflags();
+        csr(&mut t, ZERO_FFLAGS).unwrap();
         step(&mut t, 0, fadd).unwrap();
         assert_eq!(t.fregs.read(2), Some(0x4000_0000)); // 2.0, exact
         assert_eq!(t.fflags(), Some(0));
     }
 
+    // CSRs (spec/ISA.md §3).
+
     #[test]
-    fn fence_does_nothing() {
-        // CONTRACT.md §2, "Memory is sequentially consistent".
-        assert_eq!(Thread::new(0).eval_other(0, Fence), Ok(Vec::new()));
+    fn csrwi_writes_fflags_without_reading_it_unless_rd_is_not_x0() {
+        let mut t = Thread::new(0);
+        let read_and_zero = Csrrwi { rd: 1, uimm: 0, csr: Csr::FFLAGS };
+        assert_eq!(t.eval_csr(read_and_zero, CONTEXT), Err(Illegal::UnwrittenRegister));
+        csr(&mut t, ZERO_FFLAGS).unwrap();
+        assert_eq!(t.fflags(), Some(0));
+        csr(&mut t, read_and_zero).unwrap();
+        assert_eq!(t.xregs.read(1), Some(0));
+    }
+
+    #[test]
+    fn csrrs_and_csrrc_set_and_clear_bits_and_return_the_old_value() {
+        let mut t = test_thread();
+        csr(&mut t, Csrrwi { rd: 0, uimm: 0b10101, csr: Csr::FFLAGS }).unwrap();
+        t.xregs.write(2, 0b00010);
+        csr(&mut t, Csrrs { rd: 1, rs1: 2, csr: Csr::FFLAGS }).unwrap();
+        assert_eq!(t.xregs.read(1), Some(0b10101));
+        assert_eq!(t.fflags(), Some(0b10111));
+        csr(&mut t, Csrrci { rd: 1, uimm: 0b00011, csr: Csr::FFLAGS }).unwrap();
+        assert_eq!(t.xregs.read(1), Some(0b10111));
+        assert_eq!(t.fflags(), Some(0b10100));
+    }
+
+    #[test]
+    fn csrrs_reads_its_register_operand_unless_it_is_x0() {
+        let mut t = Thread::new(0);
+        csr(&mut t, ZERO_FFLAGS).unwrap();
+        assert_eq!(t.eval_csr(Csrrs { rd: 1, rs1: 2, csr: Csr::FFLAGS }, CONTEXT), Err(Illegal::UnwrittenRegister));
+        csr(&mut t, Csrrs { rd: 1, rs1: 0, csr: Csr::FFLAGS }).unwrap();
+        assert_eq!(t.xregs.read(1), Some(0));
+    }
+
+    #[test]
+    fn fcsr_holds_fflags_and_a_zero_frm_field() {
+        let mut t = test_thread();
+        // Bits 31:8 ignore writes and read as zero.
+        t.xregs.write(2, 0xFFFF_FF1F);
+        csr(&mut t, Csrrw { rd: 0, rs1: 2, csr: Csr::FCSR }).unwrap();
+        assert_eq!(t.fflags(), Some(0x1F));
+        csr(&mut t, Csrrs { rd: 1, rs1: 0, csr: Csr::FCSR }).unwrap();
+        assert_eq!(t.xregs.read(1), Some(0x1F));
+
+        for frm in 1..8 {
+            t.xregs.write(2, frm << 5);
+            assert_eq!(t.eval_csr(Csrrw { rd: 0, rs1: 2, csr: Csr::FCSR }, CONTEXT), Err(Illegal::NonzeroFrm));
+            assert_eq!(t.eval_csr(Csrrs { rd: 0, rs1: 2, csr: Csr::FCSR }, CONTEXT), Err(Illegal::NonzeroFrm));
+        }
+        // Clearing frm bits leaves them zero.
+        t.xregs.write(2, 0xE0);
+        csr(&mut t, Csrrc { rd: 0, rs1: 2, csr: Csr::FCSR }).unwrap();
+    }
+
+    #[test]
+    fn frm_reads_as_zero_and_is_read_only() {
+        let mut t = test_thread();
+        t.xregs.write(1, 7);
+        csr(&mut t, Csrrs { rd: 1, rs1: 0, csr: Csr::FRM }).unwrap();
+        assert_eq!(t.xregs.read(1), Some(0));
+        // A write is illegal whatever its value.
+        assert_eq!(t.eval_csr(Csrrwi { rd: 0, uimm: 0, csr: Csr::FRM }, CONTEXT), Err(Illegal::ReadOnlyCsr));
+        assert_eq!(t.eval_csr(Csrrw { rd: 1, rs1: 0, csr: Csr::FRM }, CONTEXT), Err(Illegal::ReadOnlyCsr));
+    }
+
+    #[test]
+    fn id_csrs_read_the_thread_and_its_warp_and_are_read_only() {
+        let mut t = Thread::new(2);
+        let read = |t: &mut Thread, csr, context| {
+            t.commit(t.eval_csr(Csrrs { rd: 1, rs1: 0, csr }, context).unwrap());
+            t.xregs.read(1).unwrap()
+        };
+        assert_eq!(read(&mut t, Csr::XWARPID, CONTEXT), 3);
+        assert_eq!(read(&mut t, Csr::XTHRID, CONTEXT), 2);
+        assert_eq!(read(&mut t, Csr::XROLE, CONTEXT), 1);
+        assert_eq!(read(&mut t, Csr::XROLE, CsrContext { warp_id: 3, leader_id: 2 }), 0);
+        assert_eq!(read(&mut t, Csr::XTHRCNT, CONTEXT), THREADS_PER_WARP as u32);
+        assert_eq!(read(&mut t, Csr::XWARPCNT, CONTEXT), WARPS_PER_MACHINE as u32);
+
+        // rs1 != x0 writes, even a zero value.
+        t.xregs.write(5, 0);
+        for id in [Csr::XWARPID, Csr::XTHRID, Csr::XROLE, Csr::XTHRCNT, Csr::XWARPCNT] {
+            assert_eq!(t.eval_csr(Csrrs { rd: 1, rs1: 5, csr: id }, CONTEXT), Err(Illegal::ReadOnlyCsr), "{id:?}");
+            assert_eq!(t.eval_csr(Csrrwi { rd: 0, uimm: 0, csr: id }, CONTEXT), Err(Illegal::ReadOnlyCsr), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_csr_the_isa_does_not_list_is_illegal() {
+        let t = test_thread();
+        const MHARTID: Csr = Csr(0xF14); // RISC-V privileged ISA; Dolunay has none
+        for c in [MHARTID, Csr(0x004), Csr(0xCC5)] {
+            assert_eq!(t.eval_csr(Csrrs { rd: 1, rs1: 0, csr: c }, CONTEXT), Err(Illegal::NoSuchCsr), "{c:?}");
+            assert_eq!(t.eval_csr(Csrrw { rd: 0, rs1: 0, csr: c }, CONTEXT), Err(Illegal::NoSuchCsr), "{c:?}");
+        }
     }
 }

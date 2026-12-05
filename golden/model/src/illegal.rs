@@ -20,6 +20,15 @@ pub enum Illegal {
     /// A read of a register (`x1`–`x31`, `f0`–`f31`) or of `fflags` the
     /// thread has not written (CONTRACT.md §2, "Initial state").
     UnwrittenRegister,
+    /// An access to a CSR that spec/ISA.md §3 does not list.
+    NoSuchCsr,
+    /// A write to a read-only CSR (spec/ISA.md §3).
+    ReadOnlyCsr,
+    /// A write of a nonzero value to `fcsr`'s `frm` field (spec/ISA.md §3).
+    NonzeroFrm,
+    /// `wdone` from a path that does not hold every thread of its warp
+    /// (spec/EXECUTION-MODEL.md §2, "Finishing").
+    PartialWdone,
 }
 
 impl From<float::Error> for Illegal {
