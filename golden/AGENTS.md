@@ -104,9 +104,8 @@ geometry is undecided. Therefore:
   specifies a custom instruction, any in the code is a placeholder labelled as
   such.
 - Do not implement leader selection or TLS speculatively. They may not exist in
-  the next variant. Paths *do* exist, but their open rules — the precise
-  meaning of lockstep, `bsync` — go behind interfaces until `spec/` defines
-  them.
+  the next variant. Paths *do* exist, but their open rule, `bsync`, goes
+  behind an interface until `spec/` defines it.
 
 ## 5. Ask; do not decide
 
