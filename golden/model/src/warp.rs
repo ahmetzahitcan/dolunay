@@ -9,6 +9,8 @@ use crate::thread::{Effect, MemoryAccess, Thread};
 pub struct Warp {
     pub warp_id: usize,
     blocked_paths: Vec<Path>,
+    /// The queue of paused paths (spec/EXECUTION-MODEL.md §1): the front,
+    /// index 0, runs next.
     paused_paths: Vec<Path>,
     active_path: Option<Path>,
 }
@@ -185,10 +187,10 @@ impl Warp {
         let mut stores = Vec::new();
 
         // Every thread goes to `pc`, and the path stays whole.
-        let uniform = |pc| (path.eval_split(|_| pc), pc);
+        let uniform = |pc| path.eval_split(|_| pc);
 
         use Instruction::*;
-        let (next, active_pc) = match instruction {
+        let next = match instruction {
             Beq { imm, .. } |
             Bne { imm, .. } |
             Blt { imm, .. } |
@@ -201,11 +203,7 @@ impl Warp {
                 } else {
                     fall_through
                 };
-                let next = path.eval_split(|t| if t.eval_branch(instruction) { target } else { fall_through });
-
-                // TODO: Specify policy over which path should be the active one. passing for now.
-                let active_pc = if next.pcs().any(|pc| pc == fall_through) { fall_through } else { target };
-                (next, active_pc)
+                path.eval_split(|t| if t.eval_branch(instruction) { target } else { fall_through })
             },
             Jal { rd, imm } => {
                 let target = path.pc_plus(imm)?;
@@ -220,12 +218,7 @@ impl Warp {
                     targets[t.thread_id] = t.eval_jalr(instruction)?;
                     effects.push((t.thread_id, vec![Effect::WriteX { rd, value: fall_through }]));
                 }
-                let next = path.eval_split(|t| targets[t.thread_id]);
-
-                // TODO: Specify policy over which path should be the active one. The last part for now.
-                //       A not-unreasonable policy is leader's path.
-                let active_pc = next.pcs().next_back().expect("a split has at least one part");
-                (next, active_pc)
+                path.eval_split(|t| targets[t.thread_id])
             },
 
             Lw { .. } | Flw { .. } | Lb { .. } | Lh { .. } | Lbu { .. } | Lhu { .. } => {
@@ -267,6 +260,9 @@ impl Warp {
             }
         };
 
+        // The part holding the leader continues (spec/EXECUTION-MODEL.md §2).
+        let active_pc = next.pc_of(path.leader_id());
+
         Ok(Step { pc, effects, stores, split: next, active_pc })
     }
 
@@ -284,6 +280,8 @@ impl Warp {
             address_space.commit_store(s);
         }
 
+        // The other parts join the back of the queue in the split's order,
+        // which is their leaders' (spec/EXECUTION-MODEL.md §2).
         for p in path.commit_split(next) {
             if p.pc() == active_pc {
                 self.active_path = Some(p);
@@ -604,9 +602,80 @@ mod tests {
         assert_eq!(addrs, addrs_before);
     }
 
-    // Which new path becomes active after a split is a choice point
-    // (spec/EXECUTION-MODEL.md §2), so the tests below look at every path and
-    // never at which one is active.
+    /// Each paused path as (leader, PC), front of the queue first.
+    fn paused(warp: &Warp) -> Vec<(usize, u32)> {
+        warp.paused_paths().iter().map(|p| (p.leader_id(), p.pc())).collect()
+    }
+
+    /// The active path as (leader, PC).
+    fn active(warp: &Warp) -> (usize, u32) {
+        (warp.active_path().leader_id(), warp.active_path().pc())
+    }
+
+    // After a split, the part holding the leader stays active, and the others
+    // join the back of the queue in their leaders' order
+    // (spec/EXECUTION-MODEL.md §2).
+
+    #[test]
+    fn the_leaders_part_stays_active_when_it_takes_the_branch() {
+        // Thread 0 takes the branch, so the fall-through part is paused.
+        if THREADS_PER_WARP < 2 {
+            return;
+        }
+        let mut addrs = rom_of(&[0x00029663]); // bne x5, x0, 12
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, (t.thread_id % 2 == 0) as u32);
+        }
+        warp.step(&mut addrs).unwrap();
+
+        assert_eq!(active(&warp), (0, 12));
+        assert_eq!(paused(&warp), [(1, 4)]);
+    }
+
+    #[test]
+    fn the_leaders_part_stays_active_after_jalr_and_the_rest_queue_in_leader_order() {
+        // The leader's target is the highest of the three, so neither PC
+        // order nor the last part would pick it.
+        if THREADS_PER_WARP < 3 {
+            return;
+        }
+        let mut addrs = rom_of(&[0x008280E7]); // jalr x1, 8(x5)
+        let mut warp = Warp::new(0);
+        let x5 = [0x108, 0x100, 0x104];
+        for t in warp.threads_mut() {
+            t.xregs.write(5, x5[t.thread_id % 3]);
+        }
+        warp.step(&mut addrs).unwrap();
+
+        assert_eq!(active(&warp), (0, 0x110));
+        assert_eq!(paused(&warp), [(1, 0x108), (2, 0x10C)]);
+    }
+
+    #[test]
+    fn paused_paths_queue_in_the_order_they_were_paused() {
+        // The second split pauses the path led by thread 1 behind the one led
+        // by thread 2, which the first split paused.
+        if THREADS_PER_WARP < 3 {
+            return;
+        }
+        const BNE_X6_X0_12: u32 = 0x00031663;
+        assert_eq!(control_unit::decode(BNE_X6_X0_12), Some(Instruction::Bne { rs1: 6, rs2: 0, imm: 12 }));
+        let mut addrs = rom_of(&[
+            0x00029663,   // 0x0: bne x5, x0, 12   threads 2 and up go to 0xc
+            BNE_X6_X0_12, // 0x4: bne x6, x0, 12   thread 1 goes to 0x10
+        ]);
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, (t.thread_id >= 2) as u32);
+            t.xregs.write(6, (t.thread_id == 1) as u32);
+        }
+        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs).unwrap();
+
+        assert_eq!(active(&warp), (0, 0x8));
+        assert_eq!(paused(&warp), [(2, 0xC), (1, 0x10)]);
+    }
 
     #[test]
     fn a_branch_all_threads_agree_on_keeps_one_path() {

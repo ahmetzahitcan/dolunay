@@ -47,14 +47,10 @@ stepping the machine, and the inspectors.
 
 In order; each is a small step to discuss before it is coded.
 
-1. **Finish the step of one path**: splitting by next PC is in; the PC rule
+1. **Finish the step of one path**: splitting by next PC is in, with the part
+   holding the path's leader staying active and the others queued; the PC rule
    checked at `bsync` is not. Its open rule, `bsync`'s release, stays a knob
-   whose default the maintainer approves. Three choices the code currently
-   makes inline (marked `TODO`) need the same treatment — a knob with an
-   approved default, or a decision in `spec/`:
-   - which path stays active after a branch diverges (`warp.rs`);
-   - which path stays active after `jalr` diverges (`warp.rs`);
-   - which thread leads a path (`path.rs`).
+   whose default the maintainer approves.
 2. **The first ISA document in [`spec/`](spec/)**, with the maintainer: `yield`,
    `wdone`, the warp-id and thread-id CSRs, and the decided restrictions: F with static
    rounding, no A or Zalrsc, 32-bit instructions only. Barriers, `yield`,

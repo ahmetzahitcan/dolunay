@@ -1,7 +1,7 @@
 # Golden Model Contract
 
 **Status: authoritative for everything under `golden/`.** Written 2026-11-04;
-amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17 and 2026-11-26 for the redesign. History is in
+amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26 and 2026-12-05 for the redesign. History is in
 git.
 
 This file says what the golden model *is*, what it must guarantee, and what it is
@@ -45,9 +45,6 @@ described in [`AGENTS.md`](AGENTS.md) §6.
 The spec is **not deterministic**. Where software does not care, it leaves a
 **choice point** open to the implementation:
 
-- **within a warp**, which path executes next — after a divergent instruction
-  (one of the paths it created), a `yield`, or a path starting to wait at a
-  barrier. Paths switch at no other point;
 - **between warps**, how their instructions interleave; warps execute
   concurrently, so every instruction that accesses shared memory is a choice
   point. Instructions are atomic (§2), so the choice is between instructions,
@@ -55,6 +52,10 @@ The spec is **not deterministic**. Where software does not care, it leaves a
 - the values of the readable timing CSRs (`cycle`, `time`, `instret`, the HPM
   counters), which the spec leaves unconstrained;
 - later, as they are specified: DMA progress.
+
+Within a warp there is no choice point: the spec fixes which path executes next
+(§2, Scheduling). So a warp's execution is determined by its initial state and
+the values its reads of memory and of the timing CSRs return.
 
 No order within one lockstep instruction is observable: its threads either all
 load or all store, stores to overlapping bytes are **illegal**, and the
@@ -139,10 +140,15 @@ detail, stop and ask for that detail to be written into this file *first*.
   thread's next PC never depends on another thread's PC or registers.
   Lockstep is a semantic rule, not a requirement for SIMD execution.
 - **Scheduling.** Paths of a warp switch **cooperatively**, only at points
-  explicit in the code. `yield` guarantees that before the yielding path
-  executes its next instruction, every other thread of its warp that can
-  execute — not waiting at a barrier — executes at least one instruction. Warps
-  execute concurrently. Which path or warp goes first is a choice point (§1).
+  explicit in the code, in an order the spec fixes: after a split, the new path
+  holding the leader of the path that split — its thread with the lowest ID —
+  continues; `yield`, and a `bsync` that blocks, pass control to the front of a
+  queue that holds the paused paths in the order they were paused
+  (`spec/EXECUTION-MODEL.md` §1–§2). `yield` guarantees that before the
+  yielding path executes its next instruction, every other thread of its warp
+  that can execute — not waiting at a barrier — executes at least one
+  instruction. Warps execute concurrently. Which warp goes first is a choice
+  point (§1).
 - **Finishing.** Only the whole warp finishes: `wdone` is legal only when the
   active path holds every thread of the warp.
 - **Instructions are atomic.** To any observer outside the warp — another
@@ -305,9 +311,6 @@ resolves, from code guarded by `` `ifndef SYNTHESIS ``, with a fixed prefix
 so the lines can be separated from other output. The format is not drafted yet.
 It must identify each choice in the spec's terms, never the RTL's:
 
-- **within a warp:** the path that executes next, as warp, thread mask and PC,
-  so the model stops at the first choice whose path is not ready in its own
-  state;
 - **between warps:** for each address, the order in which the instructions
   that access it took effect — a per-address order of instructions, not of
   threads, and not a global one; accesses to different addresses need no order;
@@ -385,9 +388,10 @@ Use these words with these meanings, and do not resurrect retired ones:
 | **thread** | One unit of architectural state: its own PC and registers. |
 | **warp** | A set of threads, and the unit of scheduling contention. |
 | **path** | The threads of one warp that are in lockstep. Split where its threads' next PCs differ; combined only by `bsync`. |
+| **leader** | A path's thread with the lowest ID. Not the previous variant's leader selection. |
 | **step** | One instruction of the active path, executed on each of its threads. |
 | **host thread** | An operating-system thread of the process running the model. Never just "thread". |
-| **agent** | Anything the scheduler can advance: a path, and — if DMA is asynchronous — a transfer. The scheduler never schedules an individual thread. |
+| **agent** | Anything the scheduler can advance: a warp, whose active path executes, and — if DMA is asynchronous — a transfer. The scheduler never schedules an individual thread. |
 | **choice point** | A point where the spec leaves the next step open to the implementation (§1). |
 | **TBD**, **unspecified**, **illegal** | The spec's three words for a gap, a free choice among listed outcomes, and something software must not do ([`spec/README.md`](spec/README.md#terminology)). |
 | **valid execution** | An execution that makes some choice at every choice point and otherwise follows the spec. |

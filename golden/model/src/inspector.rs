@@ -326,9 +326,6 @@ mod tests {
         assert_eq!(tids, (0..THREADS_PER_WARP).collect::<Vec<_>>());
     }
 
-    // Which new path becomes active after a split is a choice point
-    // (spec/EXECUTION-MODEL.md §2), so the test below checks only that exactly
-    // one path is active, never which.
     #[test]
     fn paths_split_by_branch_are_seen_in_leader_order() {
         let mut machine = Machine::new(rom_of(&[BNE_X5_X0_12]));
@@ -360,6 +357,8 @@ mod tests {
         let active: Vec<_> = paths.iter().filter(|p| p.is_active()).collect();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].leader_thread_id(), warp.active_path().leader_thread_id());
+        // The part holding the leader stays active (spec/EXECUTION-MODEL.md §2).
+        assert_eq!(active[0].leader_thread_id(), 0);
 
         // Only the stepped warp moved.
         for w in inspector.warps().filter(|w| w.warp_id() != LAST_WARP) {

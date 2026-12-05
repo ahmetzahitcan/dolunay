@@ -142,9 +142,10 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     which applies it; so an illegal instruction changes nothing
     (`CONTRACT.md` §1, guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
     are in, with two threads storing to overlapping bytes illegal; barriers,
-    `yield`, `wdone`, `fence` and CSRs are `todo!()`. Which path stays active
-    after a split, and which thread leads a path, are inline `TODO` choices
-    still awaiting the maintainer (§5).
+    `yield`, `wdone`, `fence` and CSRs are `todo!()`. After a split, the part
+    holding the path's leader (its thread with the lowest ID) stays active,
+    and the others join the queue of paused paths
+    (`spec/EXECUTION-MODEL.md` §2).
   - `src/address_space.rs`: a 4 KiB ROM at address 0 and a debug region that
     prints its accesses. The debug region is temporary and not part of the
     spec; while it exists it contradicts `CONTRACT.md` §2 ("no access has a

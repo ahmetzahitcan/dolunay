@@ -17,6 +17,14 @@ impl Split {
     pub fn pcs(&self) -> impl DoubleEndedIterator<Item = u32> {
         self.parts.iter().map(|&(pc, _)| pc)
     }
+
+    /// The next PC of the part that holds thread `thread_id`.
+    pub fn pc_of(&self, thread_id: usize) -> u32 {
+        self.parts.iter()
+            .find(|(_, ids)| ids.contains(&thread_id))
+            .map(|&(pc, _)| pc)
+            .expect("a split covers every thread of its path")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,9 +135,9 @@ impl Path {
 
 // Leader access
 impl Path {
+    /// The path's leader: its thread with the lowest ID
+    /// (spec/EXECUTION-MODEL.md §1).
     pub fn leader_id(&self) -> usize {
-        // TODO: Determine the leader selection policy.
-        //       For now, just pick the thread with the lowest ID.
         let mut lowest_id = usize::MAX;
         for t in &self.threads {
             if t.thread_id < lowest_id {

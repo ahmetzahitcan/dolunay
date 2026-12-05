@@ -1,7 +1,8 @@
 # Execution model: warp program order, paths, lockstep
 
 **Status: draft — not authoritative.** Started from the maintainer's proposal of
-2026-11-07; revised 2026-11-16 for the redesign. §1–§3 are the rules as
+2026-11-07; revised 2026-11-16 for the redesign and 2026-12-05 for the order
+of paths. §1–§3 are the rules as
 agreed so far; §4 is analysis behind them and §5 the open questions. Nothing
 here binds the model or the RTL until the maintainer approves the document
 (`../AGENTS.md` §5). *TBD*, *unspecified* and *illegal* have the meanings in
@@ -26,9 +27,12 @@ At every point of the WPO, the warp's **path state** is:
   thread of the warp belongs to exactly one path;
 - each path in exactly one of three states:
   - **active** — exactly one path; it executes the next instruction;
-  - **paused** — zero or more paths; ready to run, waiting for control;
+  - **paused** — zero or more paths, in a **queue**, in the order they were
+    paused; ready to run, waiting for control;
   - **blocked** — zero or more paths; waiting in `bsync`, and not eligible to
     receive control from `yield`.
+
+Each path's **leader** is its thread with the lowest ID.
 
 The path state is architectural state, carried through the WPO like any other.
 
@@ -40,9 +44,9 @@ instructions the set has one element, `pc + 4`, so nothing changes; a branch or 
 the same case. When the set has more than one element:
 
 - the active path is split by the mapping, one new path per PC;
-- the next active path is **one of the new paths** — which one is
-  *unspecified* (a choice point, `../CONTRACT.md` §1);
-- the other new paths are paused;
+- the next active path is the new path that holds the active path's leader;
+- the other new paths join the back of the queue, in order of their leaders'
+  IDs;
 - every other path keeps its state.
 
 **The PC rule.** A thread's next PC is a function of its own PC and
@@ -55,14 +59,13 @@ thread alone.
 
 Further rules:
 
-- **`yield`** makes the active path paused and one paused path active — which
-  one is *unspecified*, subject to `yield`'s progress guarantee
-  (`../CONTRACT.md` §2, Scheduling). The
-  set of paths does not change. With no paused path, `yield` does nothing.
+- **`yield`** puts the active path at the back of the queue and makes the path
+  at the front active. The set of paths does not change. With no paused path,
+  `yield` does nothing.
 - **`bsync`** is the only way paths combine. Its details are to be decided
   (§5); it does one of two things:
-  - makes the active path blocked, and passes control to a paused path as
-    `yield` does; or
+  - makes the active path blocked and the path at the front of the queue
+    active; or
   - combines the active path with a set of blocked paths into one active path.
 
   Which of the two happens is decided by a release condition still to be
