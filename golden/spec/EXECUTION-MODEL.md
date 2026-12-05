@@ -1,11 +1,9 @@
 # Execution model: warp program order, paths, lockstep
 
-**Status: draft — not authoritative.** Started from the maintainer's proposal of
+**Status: approved 2026-12-05.** Started from the maintainer's proposal of
 2026-11-07; revised 2026-11-16 for the redesign and 2026-12-05 for the order
-of paths and of warps. §1–§3 are the rules as
-agreed so far; §4 is analysis behind them and §5 the open questions. Nothing
-here binds the model or the RTL until the maintainer approves the document
-(`../AGENTS.md` §5). *TBD* and *illegal* have the meanings in
+of paths and of warps. §1–§3 are the rules; §4 is analysis behind them and §5
+lists what is TBD. *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
 ---
@@ -96,8 +94,8 @@ order**: one total order of every instruction the machine executes.
 each byte, the value of the latest store to it before the load in the memory
 order, or the byte's initial value if there is none. So within a warp, a load
 sees the latest earlier store of *any* thread, unless a store from another warp
-intervenes; and a `fence` orders nothing the memory order does not, so it does
-nothing.
+intervenes, and no communication between warps needs a fence. What `fence`
+does is TBD until the rest of the memory model (the scratchpad and DMA) is.
 
 Further rules:
 
@@ -117,7 +115,7 @@ Further rules:
 ### 4.1 Two sanity properties
 
 - **A warp of one thread is a RISC-V hart**, with Dolunay's exemptions from the
-  standard: no `frm`, no A or Zalrsc, and no C. It has one path, the WPO
+  standard ([`ISA.md`](ISA.md)). It has one path, the WPO
   is its program order, and every rule above must reduce to the standard. This
   is a cheap test for every later rule, and what lets a stock RISC-V hart serve
   as an oracle for single-thread programs.
@@ -177,7 +175,7 @@ fault never splits a path, and there is no trap state to specify.
 
 ---
 
-## 5. Open questions
+## 5. TBD
 
 1. **`bsync`:** what identifies a barrier; the expected set of threads and who
    sets it (does `binit` survive?); the release condition, and which blocked

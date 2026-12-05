@@ -1,11 +1,12 @@
 # Dolunay specification documents
 
-**Status: drafts only.** A document here is authoritative once it is approved
-and its status line says so.
+A document here is authoritative once it is approved and its status line says
+so.
 
 | Document | Status |
 |---|---|
-| [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) | draft — warp program order, paths, lockstep, memory axioms |
+| [`ISA.md`](ISA.md) | approved, with TBD sections — extensions, exemptions, CSRs, custom instructions |
+| [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) | approved, with TBD sections — warp program order, paths, lockstep, memory axioms |
 
 The machine is specified by the ratified RISC-V specifications plus the
 documents in this directory. They cover more than the ISA, each with exact
@@ -41,11 +42,8 @@ is too narrow), *undefined* (suggests anything may happen), *reserved* (in
 RISC-V it suggests a future use, and Dolunay does not aim for forward
 compatibility).
 
-Until a document here is approved, no custom instruction or CSR is specified,
-and any in the model's code is a labelled placeholder. Exemptions already
-decided, to be written into the first ISA document: floating point with static
-rounding only, no A or Zalrsc, every
-instruction 32 bits wide, with no C extension, and no traps.
+A custom instruction or CSR that no document here specifies is not part of the
+machine; any in the model's code is a labelled placeholder.
 
 `../../control_unit/control_unit.csv` is the RTL's decoder input and may be used
 as a cheatsheet of what the previous variant decoded; it is not a source for

@@ -129,8 +129,9 @@ detail, stop and ask for that detail to be written into this file *first*.
   **no memory-mapped I/O**: every mapped address is memory, and no access has a
   side effect beyond reading or writing it.
 - **Memory is sequentially consistent**, in the order in which the warps take
-  turns: a load returns the latest store before it in that order, so `fence`
-  does nothing (`spec/EXECUTION-MODEL.md` §3).
+  turns: a load returns the latest store before it in that order, so no
+  communication between warps needs a fence. What `fence` does is TBD until
+  the rest of the memory model is (`spec/EXECUTION-MODEL.md` §3).
 - **Scratchpad accesses are synchronisation.** How threads are matched to banks
   is an implementation detail the model does not reproduce, but accesses to the
   scratchpad are expected to be visible synchronisation in their own right.
@@ -142,23 +143,26 @@ detail, stop and ask for that detail to be written into this file *first*.
   warp-level atomics with A's semantics execute once for the active path, under
   encodings of their own.
 - **Floating point.** RV32F as the RISC-V specification defines it, subnormals
-  included, with static rounding only: there is no `frm` CSR, `fcsr`'s `frm`
-  field reads as zero and ignores writes, `fflags` is per-thread state, and
-  `rm = 111` selects RNE. No D extension.
-- **Initial state.** Each thread starts at the initial PC. Reading a register
+  included, with static rounding only: `frm` is a read-only CSR that reads as
+  zero, `fcsr`'s `frm` field reads as zero and writing a nonzero value to it
+  is illegal, `fflags` is per-thread state, and so `rm = 111` selects RNE. No
+  D extension.
+- **Initial state.** Each thread starts at the initial PC, which is TBD until
+  the memory map is. Reading a register
   (`x1`–`x31`, `f0`–`f31`) or `fflags` before the thread has written it is
   illegal. An instruction that can raise a floating-point exception flag reads
   `fflags`, because it accrues the flag into it.
 - **No traps.** Where RISC-V would trap, the act is illegal instead: an
   instruction word that decodes to no instruction; a reserved rounding mode; a
   load or store that is misaligned, to an unmapped address, or a store to
-  memory that cannot be written; a jump or taken branch to a misaligned target.
+  memory that cannot be written; a jump or taken branch to a misaligned target;
+  an access to a CSR that does not exist, or a write to a read-only one.
 - **Specification.** The ratified RISC-V specifications plus Dolunay's
   specification documents in [`spec/`](spec/) — custom instructions, custom
-  CSRs, exemptions from the standard, and the execution model. Only a
-  draft of the execution model exists, and a draft is not authoritative; until
-  a document is approved, no custom instruction or CSR is specified, and any in
-  the code is a labelled placeholder.
+  CSRs, exemptions from the standard, and the execution model.
+  `spec/ISA.md` and `spec/EXECUTION-MODEL.md` are approved, with TBD sections.
+  A custom instruction or CSR they do not specify is a labelled placeholder in
+  the code.
 - **Repository.** The model lives here; the ISA specification is shared with the
   RTL, so the two cannot drift silently.
 
@@ -176,6 +180,8 @@ detail, stop and ask for that detail to be written into this file *first*.
 | DMA interface: which instructions or CSRs (not MMIO, §2) | Hook surface; whether DMA is a scheduled agent | agent interface |
 | A termination class for a provably stuck run, such as a thread spinning on `j .`: widen `deadlock` or add a class; which cases; per warp or per machine | What guarantee 2 reports for kernels that hang without deadlocking | §1, §4 |
 | How the timing CSRs (`cycle`, `time`, `instret`, the HPM counters) work in this variant | What kernels can measure on the machine | `spec/` |
+| What `fence` does | What kernels must do to order memory once the scratchpad and DMA exist | `spec/ISA.md` |
+| The memory map and the initial PC | Where code and data live; where every thread starts | `spec/` |
 
 **Rule:** every open item becomes a *named knob with a declared default*, plus a
 test proving the rest of the model does not depend on it. Resolve, don't
