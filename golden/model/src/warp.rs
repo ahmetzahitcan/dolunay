@@ -197,13 +197,17 @@ impl Warp {
             Bge { imm, .. } |
             Bltu { imm, .. } |
             Bgeu { imm, .. } => {
+                let mut taken = [false; THREADS_PER_WARP];
+                for t in path.threads() {
+                    taken[t.thread_id] = t.eval_branch(instruction)?;
+                }
                 // The target is checked only if some thread takes the branch.
-                let target = if path.threads().any(|t| t.eval_branch(instruction)) {
+                let target = if path.threads().any(|t| taken[t.thread_id]) {
                     path.pc_plus(imm)?
                 } else {
                     fall_through
                 };
-                path.eval_split(|t| if t.eval_branch(instruction) { target } else { fall_through })
+                path.eval_split(|t| if taken[t.thread_id] { target } else { fall_through })
             },
             Jal { rd, imm } => {
                 let target = path.pc_plus(imm)?;
@@ -247,7 +251,6 @@ impl Warp {
                 uniform(fall_through)
             },
             Binit { .. } | Bsync { .. } | Yield => todo!("barriers and yield"),
-            Fence => todo!("fence"),
             Wdone { .. } => todo!("wdone"),
 
             // Every other instruction is executed by each thread of the active
@@ -374,7 +377,7 @@ mod tests {
         assert_eq!(warp.all_paths().count(), 1);
         assert_eq!(warp.active_path().pc(), 4);
         for tid in 0..THREADS_PER_WARP {
-            assert_eq!(warp.thread(tid).xregs.read(6), data_word(tid), "thread {tid}");
+            assert_eq!(warp.thread(tid).xregs.read(6), Some(data_word(tid)), "thread {tid}");
         }
         assert_eq!(addrs, addrs_before);
     }
@@ -390,7 +393,7 @@ mod tests {
         warp.step(&mut addrs).unwrap();
 
         for tid in 0..THREADS_PER_WARP {
-            assert_eq!(warp.thread(tid).xregs.read(5), data_word(tid), "thread {tid}");
+            assert_eq!(warp.thread(tid).xregs.read(5), Some(data_word(tid)), "thread {tid}");
         }
     }
 
@@ -405,7 +408,7 @@ mod tests {
         warp.step(&mut addrs).unwrap();
 
         for tid in 0..THREADS_PER_WARP {
-            assert_eq!(warp.thread(tid).xregs.read(6), data_word(0), "thread {tid}");
+            assert_eq!(warp.thread(tid).xregs.read(6), Some(data_word(0)), "thread {tid}");
         }
     }
 
@@ -575,17 +578,17 @@ mod tests {
         let mut warp = Warp::new(0);
         warp.step(&mut addrs).unwrap();
         assert_eq!(warp.active_path().pc(), 4);
-        assert_eq!(warp.thread(0).xregs.read(7), 0);
-        assert_eq!(warp.thread(LAST).xregs.read(7), 0);
+        assert_eq!(warp.thread(0).xregs.read(7), Some(0));
+        assert_eq!(warp.thread(LAST).xregs.read(7), Some(0));
 
         for i in 1..1_000_000u32 {
             warp.step(&mut addrs).unwrap();
             warp.step(&mut addrs).unwrap();
             assert_eq!(warp.active_path().pc(), 4);
-            assert_eq!(warp.thread(0).xregs.read(1), 12);
-            assert_eq!(warp.thread(LAST).xregs.read(1), 12);
-            assert_eq!(warp.thread(0).xregs.read(7), i);
-            assert_eq!(warp.thread(LAST).xregs.read(7), i);
+            assert_eq!(warp.thread(0).xregs.read(1), Some(12));
+            assert_eq!(warp.thread(LAST).xregs.read(1), Some(12));
+            assert_eq!(warp.thread(0).xregs.read(7), Some(i));
+            assert_eq!(warp.thread(LAST).xregs.read(7), Some(i));
         }
         assert_eq!(addrs, addrs_before);
     }
@@ -596,9 +599,59 @@ mod tests {
         let addrs_before = addrs.clone();
 
         let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.fregs.write(1, 0);
+            t.zero_fflags();
+        }
         let before = warp.clone();
         assert_eq!(warp.step(&mut addrs), Err(Illegal::ReservedRoundingMode));
         assert_eq!(warp, before);
+        assert_eq!(addrs, addrs_before);
+    }
+
+    #[test]
+    fn reading_an_unwritten_register_on_one_thread_changes_nothing() {
+        // Every thread but the last has written x7 (CONTRACT.md §2, "Initial
+        // state"), and each instruction reads it.
+        use Instruction::{Bne, Jalr, Lw, Sw};
+        let words = [
+            (0x00729663, Bne { rs1: 5, rs2: 7, imm: 12 }), // bne x5, x7, 12
+            (0x000380E7, Jalr { rd: 1, rs1: 7, imm: 0 }),  // jalr x1, 0(x7)
+            (0x0003A303, Lw { rd: 6, rs1: 7, imm: 0 }),    // lw x6, 0(x7)
+            (0x0072A023, Sw { rs1: 5, rs2: 7, imm: 0 }),   // sw x7, 0(x5)
+        ];
+        for (word, instruction) in words {
+            assert_eq!(control_unit::decode(word), Some(instruction));
+            let mut addrs = rom_of(&[word]);
+            let addrs_before = addrs.clone();
+            let mut warp = Warp::new(0);
+            for t in warp.threads_mut() {
+                t.xregs.write(5, DEBUG_BASE + 4 * t.thread_id as u32);
+                if t.thread_id != LAST {
+                    t.xregs.write(7, DATA);
+                }
+            }
+            let before = warp.clone();
+
+            assert_eq!(warp.step(&mut addrs), Err(Illegal::UnwrittenRegister), "{instruction:?}");
+            assert_eq!(warp, before, "{instruction:?}");
+            assert_eq!(addrs, addrs_before, "{instruction:?}");
+        }
+    }
+
+    #[test]
+    fn fence_does_nothing_but_step_the_path() {
+        // CONTRACT.md §2, "Memory is sequentially consistent".
+        const FENCE_RW_RW: u32 = 0x0330000F;
+        assert_eq!(control_unit::decode(FENCE_RW_RW), Some(Instruction::Fence));
+        let mut addrs = rom_of(&[FENCE_RW_RW]);
+        let addrs_before = addrs.clone();
+        let mut warp = Warp::new(0);
+        let mut expected = warp.clone();
+        expected.active_path_mut().set_pc(4);
+
+        warp.step(&mut addrs).unwrap();
+        assert_eq!(warp, expected);
         assert_eq!(addrs, addrs_before);
     }
 
@@ -741,7 +794,7 @@ mod tests {
         assert_eq!(warp.all_paths().count(), THREADS_PER_WARP.min(3));
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.path(tid).pc(), 0x108 + 4 * (tid % 3) as u32, "thread {tid}");
-            assert_eq!(warp.thread(tid).xregs.read(1), 4, "thread {tid}");
+            assert_eq!(warp.thread(tid).xregs.read(1), Some(4), "thread {tid}");
         }
         assert_eq!(addrs, addrs_before);
     }
@@ -760,7 +813,7 @@ mod tests {
 
         assert_eq!(warp.all_paths().count(), 1);
         assert_eq!(warp.active_path().pc(), 0x110);
-        assert_eq!(warp.thread(0).xregs.read(5), 4);
+        assert_eq!(warp.thread(0).xregs.read(5), Some(4));
         assert_eq!(addrs, addrs_before);
     }
 
@@ -775,7 +828,7 @@ mod tests {
         warp.step(&mut addrs).unwrap();
         assert_eq!(warp.active_path().pc(), 4);
         for tid in 0..THREADS_PER_WARP {
-            assert_eq!(warp.thread(tid).fregs.read(6), data_word(tid), "thread {tid}");
+            assert_eq!(warp.thread(tid).fregs.read(6), Some(data_word(tid)), "thread {tid}");
         }
         assert_eq!(addrs, addrs_before);
 
@@ -811,13 +864,13 @@ mod tests {
         warp.step(&mut addrs).unwrap();
         let expected_lb = [0x0000_0001u32, 0xFFFF_FFFE, 0x0000_007F, 0xFFFF_FF80];
         for tid in 0..THREADS_PER_WARP {
-            assert_eq!(warp.thread(tid).xregs.read(6), expected_lb[tid % 4], "lb thread {tid}");
+            assert_eq!(warp.thread(tid).xregs.read(6), Some(expected_lb[tid % 4]), "lb thread {tid}");
         }
 
         warp.step(&mut addrs).unwrap();
         let expected_lbu = [0x01u32, 0xFE, 0x7F, 0x80];
         for tid in 0..THREADS_PER_WARP {
-            assert_eq!(warp.thread(tid).xregs.read(6), expected_lbu[tid % 4], "lbu thread {tid}");
+            assert_eq!(warp.thread(tid).xregs.read(6), Some(expected_lbu[tid % 4]), "lbu thread {tid}");
         }
 
         // Halfword loads at offsets 0 and 2
@@ -827,13 +880,13 @@ mod tests {
         warp.step(&mut addrs).unwrap();
         let expected_lh = [0xFFFF_FE01u32, 0xFFFF_807F];
         for tid in 0..THREADS_PER_WARP {
-            assert_eq!(warp.thread(tid).xregs.read(6), expected_lh[tid % 2], "lh thread {tid}");
+            assert_eq!(warp.thread(tid).xregs.read(6), Some(expected_lh[tid % 2]), "lh thread {tid}");
         }
 
         warp.step(&mut addrs).unwrap();
         let expected_lhu = [0xFE01u32, 0x807F];
         for tid in 0..THREADS_PER_WARP {
-            assert_eq!(warp.thread(tid).xregs.read(6), expected_lhu[tid % 2], "lhu thread {tid}");
+            assert_eq!(warp.thread(tid).xregs.read(6), Some(expected_lhu[tid % 2]), "lhu thread {tid}");
         }
 
         assert_eq!(warp.active_path().pc(), 16);

@@ -134,15 +134,17 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   - `src/float.rs` and `src/int_utils.rs`: instruction semantics as pure
     functions; `src/softfloat.rs`: the calls into SoftFloat.
   - `src/thread.rs`, `src/path.rs`, `src/warp.rs`: a thread's registers and
-    flags; a path, the threads that execute in lockstep at one PC; and a warp,
+    flags, each `None` until the thread writes it, since reading one before
+    that is illegal; a path, the threads that execute in lockstep at one PC; and a warp,
     which steps its active path one instruction at a time. Branches and `jalr`
     split the active path by next PC; the others wait as paused paths. A step
     is `Warp::eval`, which computes a `Step` (every thread's `Effect`s, the
     stores, and the next PCs) without changing anything, then `Warp::commit`,
     which applies it; so an illegal instruction changes nothing
     (`CONTRACT.md` §1, guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
-    are in, with two threads storing to overlapping bytes illegal; barriers,
-    `yield`, `wdone`, `fence` and CSRs are `todo!()`. After a split, the part
+    are in, with two threads storing to overlapping bytes illegal; `fence`
+    does nothing; barriers, `yield`, `wdone` and CSRs are `todo!()`, so tests
+    zero `fflags` through a test-only `Thread::zero_fflags`. After a split, the part
     holding the path's leader (its thread with the lowest ID) stays active,
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).
@@ -151,7 +153,7 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     spec; while it exists it contradicts `CONTRACT.md` §2 ("no access has a
     side effect beyond reading or writing it").
   - `src/machine.rs`: a `Machine` owns the warps and the address space, and
-    steps warps by ID (`step_one`, `step_with`, `step_all`), passing the
+    gives every warp one turn in order of ID (`step_all`), passing the
     address space into `Warp::step`.
   - `src/inspector.rs`: read-only views of a machine, which take it by value
     so it cannot step while inspected, and iterate in ID order.

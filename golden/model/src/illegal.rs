@@ -16,7 +16,10 @@ pub enum Illegal {
     UnalignedAccess,
     StoreToRom,
     StoreConflict,
-    MisalignedInstructionAddress
+    MisalignedInstructionAddress,
+    /// A read of a register (`x1`–`x31`, `f0`–`f31`) or of `fflags` the
+    /// thread has not written (CONTRACT.md §2, "Initial state").
+    UnwrittenRegister,
 }
 
 impl From<float::Error> for Illegal {

@@ -223,16 +223,19 @@ impl ThreadInspector {
         self.machine.warp(self.warp_id).path(self.thread_id).pc()
     }
 
-    pub fn xreg(&self, r: u8) -> u32 {
+    /// The value of xr, or `None` if the thread has not written it.
+    pub fn xreg(&self, r: u8) -> Option<u32> {
         self.get().xregs.read(r)
     }
 
-    pub fn freg(&self, r: u8) -> u32 {
+    /// The value of fr, or `None` if the thread has not written it.
+    pub fn freg(&self, r: u8) -> Option<u32> {
         self.get().fregs.read(r)
     }
 
-    pub fn fflags(&self) -> u8 {
-        self.get().fflags
+    /// The thread's `fflags`, or `None` if it has not written them.
+    pub fn fflags(&self) -> Option<u8> {
+        self.get().fflags()
     }
 
     pub fn path(&self) -> PathInspector {
@@ -310,8 +313,8 @@ mod tests {
         for warp in inspector.warps() {
             for thread in warp.threads() {
                 let at = (warp.warp_id(), thread.thread_id());
-                assert_eq!(thread.xreg(0), 0, "{at:?}");
-                assert_eq!(thread.xreg(7), 5, "{at:?}");
+                assert_eq!(thread.xreg(0), Some(0), "{at:?}");
+                assert_eq!(thread.xreg(7), Some(5), "{at:?}");
                 assert_eq!(thread.pc(), 4, "{at:?}");
             }
         }
@@ -328,11 +331,15 @@ mod tests {
 
     #[test]
     fn paths_split_by_branch_are_seen_in_leader_order() {
+        // Only the last warp's threads disagree on the branch.
         let mut machine = Machine::new(rom_of(&[BNE_X5_X0_12]));
-        for t in machine.warp_mut(LAST_WARP).threads_mut() {
-            t.xregs.write(5, (t.thread_id % 2) as u32);
+        for wid in 0..WARPS_PER_MACHINE {
+            for t in machine.warp_mut(wid).threads_mut() {
+                let x5 = if wid == LAST_WARP { t.thread_id % 2 } else { 0 };
+                t.xregs.write(5, x5 as u32);
+            }
         }
-        machine.step_one(LAST_WARP).unwrap();
+        machine.step_all().unwrap();
         let inspector = Inspector::new(machine);
         let warp = inspector.warp(LAST_WARP);
 
@@ -360,10 +367,10 @@ mod tests {
         // The part holding the leader stays active (spec/EXECUTION-MODEL.md §2).
         assert_eq!(active[0].leader_thread_id(), 0);
 
-        // Only the stepped warp moved.
+        // The other warps stepped without splitting.
         for w in inspector.warps().filter(|w| w.warp_id() != LAST_WARP) {
             assert_eq!(w.paths().count(), 1, "warp {}", w.warp_id());
-            assert_eq!(w.active_path().pc(), 0, "warp {}", w.warp_id());
+            assert_eq!(w.active_path().pc(), 4, "warp {}", w.warp_id());
         }
     }
 
