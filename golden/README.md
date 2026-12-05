@@ -56,8 +56,7 @@ In order; each is a small step to discuss before it is coded.
    rounding, no A or Zalrsc, 32-bit instructions only. Barriers, `yield`,
    `wdone` and the CSR instructions stay `todo!()` until it is approved.
 3. **Later, in any order:** the observation writer (`CONTRACT.md` §4);
-   exploration (PCT, partial-order reduction); SoftFloat behind an
-   interface; the output descriptor and replay log formats, and the
+   SoftFloat behind an interface; the output descriptor format, and the
    request to the RTL owner.
 
 Open questions that the steps above will run into are listed in

@@ -9,7 +9,7 @@ allowed to assume. The previous variant's design documents, now only in git
 history, describe a machine this one replaces; nothing in them is assumed.
 
 **This file is closed.** It states everything the model may assume. Anything not
-written here is *unspecified* — not "implied by the RTL". An absent rule is a
+written here is *TBD* — not "implied by the RTL". An absent rule is a
 question to raise, not a gap to fill in from `../src`.
 
 If this file and the **model's own code** disagree, **report it to the
@@ -32,70 +32,36 @@ order:
 
 | # | Job | What "correct" means |
 |---|-----|----------------------|
-| G1 | Verify the kernels | A kernel is valid: it is determinate (below) and produces its intended output. |
-| G2 | Verify the machine | Every RTL execution is a valid execution of the spec. Checked by replaying the RTL's choices in the model and comparing architectural state (§4). |
+| G1 | Verify the kernels | A kernel is valid: it does nothing illegal, and it produces its intended output (below). |
+| G2 | Verify the machine | The RTL executes what the spec says. Checked by running a kernel on both and comparing their observations (§4). |
 | G3 | Profile the kernels | A dynamic instruction histogram and a memory-access trace good enough to answer "is extension X worth implementing?". |
 
 How it is built: the model executes the spec literally, one step of the active
 path at a time. It is a program of its own, written in Rust; the code is
 described in [`AGENTS.md`](AGENTS.md) §6.
 
-### Executions, choice points and correctness
+### Determinism and correctness
 
-The spec is **not deterministic**. Where software does not care, it leaves a
-**choice point** open to the implementation:
-
-- **between warps**, how their instructions interleave; warps execute
-  concurrently, so every instruction that accesses shared memory is a choice
-  point. Instructions are atomic (§2), so the choice is between instructions,
-  never between threads of one;
-- the values of the readable timing CSRs (`cycle`, `time`, `instret`, the HPM
-  counters), which the spec leaves unconstrained;
-- later, as they are specified: DMA progress.
-
-Within a warp there is no choice point: the spec fixes which path executes next
-(§2, Scheduling). So a warp's execution is determined by its initial state and
-the values its reads of memory and of the timing CSRs return.
+The spec is **deterministic**: every behaviour is specified, TBD or illegal,
+and none is left to the implementation's choice. Within a warp, the spec fixes
+which path executes next; between warps, the order in which their instructions
+take effect (§2, Scheduling). So a program and its initial state determine one
+execution, and an implementation is **correct** when it performs that
+execution.
 
 No order within one lockstep instruction is observable: its threads either all
 load or all store, stores to overlapping bytes are **illegal**, and the
 instruction is atomic to every observer outside the warp (§2).
 
-A **valid execution** is one that makes some choice at every choice point and
-otherwise follows the spec. An implementation is **correct** when each of its
-executions is a valid execution.
-
-A **valid kernel is determinate**: for each of its test inputs, every valid
-execution produces the same **output**. The output is defined by the kernel's
-**output descriptor**: the memory regions that hold its result, with integers
-compared bitwise, floats within a stated tolerance, and fields that count only
-when a condition on other fields holds. How the run ends (§4 `termination`) is
-always part of the output. Determinacy is a property of a kernel, an input *and a geometry*.
-
-Checking determinacy (G1) needs more than one execution. The methods, cheapest
-first, all expressed as policies:
-
-1. **One execution and a conflict check.** If no two conflicting accesses
-   (same address, at least one a write, different paths or warps) have an order
-   that a choice point decides, every valid execution performs the same accesses
-   with the same values, and the kernel is determinate on that input. Orders
-   fixed by program order, barriers and synchronisation count; orders chosen by
-   the scheduler do not. This covers kernels that write disjoint outputs and
-   barrier-phased kernels.
-2. **Systematic exploration** of only the reported conflicts' orders (partial-order
-   reduction, with a bound on context switches), for kernels whose order is free
-   but whose result is meant not to depend on it: locks and atomics around
-   commutative updates, flag handoffs, allocators.
-3. **Random sampling** (PCT-style priority schedules, not uniform choice), where
-   exploration is too large.
-
-Once a kernel is validated on an input, the model may run any one execution of
-it (**fast mode**).
+A kernel's **output** is defined by its **output descriptor**: the memory
+regions that hold its result, with integers compared bitwise, floats within a
+stated tolerance, and fields that count only when a condition on other fields
+holds. How the run ends (§4 `termination`) is always part of the output.
 
 ### Guarantees the model must satisfy
 
-1. **Reproducibility.** Same program, same initial state, same policy and seed —
-   or the same replayed schedule — ⇒ byte-identical observation. Nothing
+1. **Reproducibility.** Same program and same initial state ⇒ byte-identical
+   observation. Nothing
    observable may depend on wall-clock time, host-thread scheduling, hash-set
    ordering, or file enumeration order.
 2. **Termination is classified, never rescued.** A run ends as `all-wdone`, when
@@ -111,10 +77,7 @@ it (**fast mode**).
    a kernel that does not terminate. A kernel whose paths hand off through
    `yield` must complete; it would deadlock only under a model that does not
    honour `yield`, so such kernels test the model's scheduling.
-3. **Determinacy is *checked*, not assumed.** The model reports a kernel that is
-   not determinate on an input, with the conflict or the two executions that
-   show it. It does not hide it.
-4. **The observation is the interface.** Model and RTL are compared only through
+3. **The observation is the interface.** Model and RTL are compared only through
    the format in §4.
 
 ---
@@ -135,7 +98,7 @@ detail, stop and ask for that detail to be written into this file *first*.
 
 - **Execution.** Each thread has its own PC and architectural state. The threads
   of a warp execute in **lockstep until they diverge**; a set of threads in
-  lockstep is a **path**, and the scheduler chooses paths, not threads. A
+  lockstep is a **path**, and the schedule runs paths, not threads. A
   path splits after an instruction whose threads' next PCs differ, and a
   thread's next PC never depends on another thread's PC or registers.
   Lockstep is a semantic rule, not a requirement for SIMD execution.
@@ -147,8 +110,8 @@ detail, stop and ask for that detail to be written into this file *first*.
   (`spec/EXECUTION-MODEL.md` §1–§2). `yield` guarantees that before the
   yielding path executes its next instruction, every other thread of its warp
   that can execute — not waiting at a barrier — executes at least one
-  instruction. Warps execute concurrently. Which warp goes first is a choice
-  point (§1).
+  instruction. Warps take turns in order of warp ID, one instruction each; a
+  warp that has executed `wdone` is skipped (`spec/EXECUTION-MODEL.md` §3).
 - **Finishing.** Only the whole warp finishes: `wdone` is legal only when the
   active path holds every thread of the warp.
 - **Instructions are atomic.** To any observer outside the warp — another
@@ -165,6 +128,9 @@ detail, stop and ask for that detail to be written into this file *first*.
   resource**: every thread reaches shared memory through the model. There is
   **no memory-mapped I/O**: every mapped address is memory, and no access has a
   side effect beyond reading or writing it.
+- **Memory is sequentially consistent**, in the order in which the warps take
+  turns: a load returns the latest store before it in that order, so `fence`
+  does nothing (`spec/EXECUTION-MODEL.md` §3).
 - **Scratchpad accesses are synchronisation.** How threads are matched to banks
   is an implementation detail the model does not reproduce, but accesses to the
   scratchpad are expected to be visible synchronisation in their own right.
@@ -179,6 +145,14 @@ detail, stop and ask for that detail to be written into this file *first*.
   included, with static rounding only: there is no `frm` CSR, `fcsr`'s `frm`
   field reads as zero and ignores writes, `fflags` is per-thread state, and
   `rm = 111` selects RNE. No D extension.
+- **Initial state.** Each thread starts at the initial PC. Reading a register
+  (`x1`–`x31`, `f0`–`f31`) or `fflags` before the thread has written it is
+  illegal. An instruction that can raise a floating-point exception flag reads
+  `fflags`, because it accrues the flag into it.
+- **No traps.** Where RISC-V would trap, the act is illegal instead: an
+  instruction word that decodes to no instruction; a reserved rounding mode; a
+  load or store that is misaligned, to an unmapped address, or a store to
+  memory that cannot be written; a jump or taken branch to a misaligned target.
 - **Specification.** The ratified RISC-V specifications plus Dolunay's
   specification documents in [`spec/`](spec/) — custom instructions, custom
   CSRs, exemptions from the standard, and the execution model. Only a
@@ -195,17 +169,13 @@ detail, stop and ask for that detail to be written into this file *first*.
 | Geometry (warps × threads) | How many threads exist; every kernel's indices | defined in one place; no other code assumes its value |
 | What "lockstep" means precisely — drafted as the warp program order | Which orders between threads of a path are observable | `spec/EXECUTION-MODEL.md` |
 | Reconvergence: paths combine only through `bsync`, never implicitly, at the PC their threads share — but `bsync`'s identity, expected set and release condition are open | Path bookkeeping; barrier semantics | `spec/EXECUTION-MODEL.md` |
-| Progress between warps: must every warp that can execute eventually execute? Pressing: handoffs between warps spin on atomics | Whether a kernel that waits on another warp terminates; whether `timeout` can mean a spec violation | `spec/`; policy (default: yes) |
-| Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path; the warp-level atomics' operands and where the old value goes; a compare-and-swap or a warp-level LR/SC; which memory they apply to | What kernels can express; the conflict check's synchronisation between warps | `spec/` |
-| Output descriptor: format, tolerance metric for floats (ULP, absolute, relative), NaN and signed zero | What "same output" means | the kernel corpus; determinacy check |
+| Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path; the warp-level atomics' operands and where the old value goes; a compare-and-swap or a warp-level LR/SC; which memory they apply to | What kernels can express | `spec/` |
+| Output descriptor: format, tolerance metric for floats (ULP, absolute, relative), NaN and signed zero | What "same output" means | the kernel corpus |
 | Barrier context: memory, warp registers, or model-internal? | What is observable | sync interface |
 | Barrier release rule | Semantics | sync interface |
-| Memory ordering of `yield` and of the barrier; whether RVWMO holds with "warp" read as "hart" | Whether the interesting kernels can be judged at all | memory model, `spec/EXECUTION-MODEL.md` |
 | DMA interface: which instructions or CSRs (not MMIO, §2) | Hook surface; whether DMA is a scheduled agent | agent interface |
-| Traps: whether there are any | What an illegal or faulting instruction does | `spec/EXECUTION-MODEL.md` |
-| The wording of guarantee 1: "same seed, same run", or "every source of nondeterminism is a choice point that a policy makes, logs, and can be forced to" | What the determinacy check and replay rely on; whether control and enumeration of choices are guaranteed | §1 |
 | A termination class for a provably stuck run, such as a thread spinning on `j .`: widen `deadlock` or add a class; which cases; per warp or per machine | What guarantee 2 reports for kernels that hang without deadlocking | §1, §4 |
-| How the model serves the timing CSRs' values | Guarantee 1; a kernel that reads them is a choice point | policy |
+| How the timing CSRs (`cycle`, `time`, `instret`, the HPM counters) work in this variant | What kernels can measure on the machine | `spec/` |
 
 **Rule:** every open item becomes a *named knob with a declared default*, plus a
 test proving the rest of the model does not depend on it. Resolve, don't
@@ -262,11 +232,11 @@ Notes that save time:
 
 ---
 
-## 4. The model/RTL interface: observation and replay log
+## 4. The model/RTL interface: the observation
 
-These are the only contracts between the two implementations, so they are worth
-freezing early and versioning. **v0 drafts; expected to be revised.** What must
-not change are their invariants:
+This is the only contract between the two implementations, so it is worth
+freezing early and versioning. **v0 draft; expected to be revised.** What must
+not change are its invariants:
 
 - deterministic ordering (sort every collection; never emit hash order),
 - no timestamps, no absolute paths, no host-dependent values,
@@ -279,7 +249,6 @@ not change are their invariants:
 # dolunay-observation v0
 program       <sha256 of the loaded image>
 geometry      <warps>x<threads>
-schedule      replay <sha256 of the log> | policy <name> seed=0x<hex>
 termination   all-wdone | timeout | deadlock | illegal
 illegal       warp <w> threads=0x<mask> pc=0x<hex>: <rule broken>
 thread <w>.<t> pc=0x<hex> fflags=0x<hex>
@@ -291,32 +260,19 @@ The `illegal` line appears only with `termination illegal`. `fflags` is
 per-thread state. Barrier state has no line yet: what it is depends on
 `bsync`, which is open (§2).
 
-How an observation is compared depends on how the run was scheduled:
+How an observation is compared depends on what it is compared with:
 
-- **Replay:** the model ran the RTL's own choices, so the whole
-  architectural state must match **bitwise** — every line above except
-  `schedule`, floats included.
-- **Fast mode, or one execution against another while checking determinacy:**
-  only the kernel's **output** is compared — `termination`, and the
-  regions its output descriptor names, under the descriptor's rules. Lines the
-  descriptor does not cover are diagnostics.
+- **The model against the RTL (G2):** the whole architectural state must match
+  **bitwise** — every line above, floats included.
+- **A run against the kernel's intended output (G1):** only the kernel's
+  **output** is compared — `termination`, and the regions its output descriptor
+  names, under the descriptor's rules. Lines the descriptor does not cover are
+  diagnostics.
 
 Memory dumps are ranges, not whole spaces. Per-thread regions, if the new
 variant keeps any, are dumped per thread in thread order.
 
-### Replay log
-
-The RTL simulation writes one line to standard output per choice point it
-resolves, from code guarded by `` `ifndef SYNTHESIS ``, with a fixed prefix
-so the lines can be separated from other output. The format is not drafted yet.
-It must identify each choice in the spec's terms, never the RTL's:
-
-- **between warps:** for each address, the order in which the instructions
-  that access it took effect — a per-address order of instructions, not of
-  threads, and not a global one; accesses to different addresses need no order;
-- the value read from a timing CSR, and later DMA progress, once specified.
-
-The RTL side must be able to emit both files. Until it can, G2 is untested —
+The RTL side must be able to emit the observation. Until it can, G2 is untested —
 say so rather than implying agreement. Making that happen is not `golden/` work;
 it is a request to the RTL owner.
 
@@ -386,22 +342,17 @@ Use these words with these meanings, and do not resurrect retired ones:
 | Term | Meaning |
 |---|---|
 | **thread** | One unit of architectural state: its own PC and registers. |
-| **warp** | A set of threads, and the unit of scheduling contention. |
+| **warp** | A set of threads, and the unit that takes turns with other warps (§2, Scheduling). |
 | **path** | The threads of one warp that are in lockstep. Split where its threads' next PCs differ; combined only by `bsync`. |
 | **leader** | A path's thread with the lowest ID. Not the previous variant's leader selection. |
 | **step** | One instruction of the active path, executed on each of its threads. |
 | **host thread** | An operating-system thread of the process running the model. Never just "thread". |
-| **agent** | Anything the scheduler can advance: a warp, whose active path executes, and — if DMA is asynchronous — a transfer. The scheduler never schedules an individual thread. |
-| **choice point** | A point where the spec leaves the next step open to the implementation (§1). |
-| **TBD**, **unspecified**, **illegal** | The spec's three words for a gap, a free choice among listed outcomes, and something software must not do ([`spec/README.md`](spec/README.md#terminology)). |
-| **valid execution** | An execution that makes some choice at every choice point and otherwise follows the spec. |
-| **policy** | A pluggable rule for resolving choice points: seeded random, PCT, systematic exploration, or replay of a log. Not machine state. |
-| **determinate** | Of a kernel and an input: every valid execution produces the same output. |
+| **agent** | Anything that takes turns in the schedule: a warp, whose active path executes, and — if DMA is asynchronous — a transfer. The schedule never runs an individual thread. |
+| **TBD**, **illegal** | The spec's words for a gap, and for something software must not do ([`spec/README.md`](spec/README.md#terminology)). The spec leaves nothing *unspecified* (§1). |
 | **output descriptor** | What a kernel declares as its output, and how each part is compared. |
-| **replay log** | The RTL's record of its choices, which the model replays (§4). |
 | **scratchpad** | The new memory hierarchy's on-core storage; banked, DMA-fed. |
 | **barrier** | A rendezvous object for the paths of a warp. Its *implementation* (memory, registers, model-internal) is a knob; its *identity* is an address or name the software passes. |
-| **observation** | The dump in §4. With the replay log, the only thing exchanged between implementations. |
+| **observation** | The dump in §4: the only thing exchanged between implementations. |
 | ~~lane~~ | Retired for *thread*. |
 | ~~leader selection~~ | Previous variant's per-path memory coalescing. Do not implement speculatively. |
 | ~~TLS~~ | Previous variant's per-thread memory region. Do not implement speculatively. |

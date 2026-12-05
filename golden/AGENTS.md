@@ -214,9 +214,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   reviewable without running it.
 - **Do not invent commands or transcripts.** Run the check before claiming a
   tool exists.
-- The strongest checks the contract names are the determinacy check
-  (`CONTRACT.md` §1, guarantee 3) and replay against the RTL; neither
-  exists yet. If your change has no test, say what a test would assert.
+- The strongest check the contract names is comparing the model's
+  observation with the RTL's (`CONTRACT.md` §4); it does not exist yet. If
+  your change has no test, say what a test would assert.
 
 ## 10. Housekeeping
 

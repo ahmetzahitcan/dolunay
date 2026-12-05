@@ -2,10 +2,10 @@
 
 **Status: draft — not authoritative.** Started from the maintainer's proposal of
 2026-11-07; revised 2026-11-16 for the redesign and 2026-12-05 for the order
-of paths. §1–§3 are the rules as
+of paths and of warps. §1–§3 are the rules as
 agreed so far; §4 is analysis behind them and §5 the open questions. Nothing
 here binds the model or the RTL until the maintainer approves the document
-(`../AGENTS.md` §5). *TBD*, *unspecified* and *illegal* have the meanings in
+(`../AGENTS.md` §5). *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
 ---
@@ -85,25 +85,27 @@ Further rules:
   the active path holds every thread of the warp; executed by any other path it
   is **illegal**.
 
-## 3. Memory
+## 3. Warps and memory
 
-**Provisionally, the memory model is RVWMO with "hart" read as "warp" and
-"program order" read as "WPO".** Whether that holds up is to be analysed. In
-particular, RVWMO's Load Value Axiom then says that a load returns the latest
-store, to each byte, among those before it in the WPO and those before it in the
-global memory order. So within a warp, a load sees the latest earlier store of
-*any* thread, unless a store from another warp intervenes.
+**The warps take turns.** The machine executes one WPO element of each warp, in
+order of warp ID, then starts again from the lowest; a warp that has executed
+`wdone` is skipped. This interleaving of the warps' WPOs is the **memory
+order**: one total order of every instruction the machine executes.
 
-Exceptions to the substitution:
+**Memory is sequentially consistent in the memory order.** A load returns, for
+each byte, the value of the latest store to it before the load in the memory
+order, or the byte's initial value if there is none. So within a warp, a load
+sees the latest earlier store of *any* thread, unless a store from another warp
+intervenes; and a `fence` orders nothing the memory order does not, so it does
+nothing.
 
-- **Dependencies are per thread.** Address, data and control dependencies flow
-  through registers, which are per thread, so they relate only instructions of
-  the same thread.
+Further rules:
+
 - **No standard atomics.** Dolunay implements neither A nor Zalrsc.
   Atomics between warps are warp-level and execute once for the active path;
-  how they enter the axioms is to be written with them (§5).
+  they are to be written (§5).
 - **One WPO element holds the accesses of several threads**, all loads or all
-  stores, and is one event in the global memory order (§1). Stores by two of
+  stores, and is one element of the memory order (§1). Stores by two of
   its threads to overlapping bytes are **illegal**. So no order among an
   element's accesses is observable.
 - **No memory-mapped I/O.** Every mapped address is memory.
@@ -151,26 +153,27 @@ local to the warp. A typical cause is two paths that should meet calling
 detected when it is executed, and the model reports it as the `illegal`
 termination.
 
-### 4.4 Traps (provisional)
+### 4.4 No traps
 
-The previous variant had no traps, and this one may not either. If traps are
-added, a trapping instruction fits §2 as a split: the threads that pass go to
-`pc + 4`, the threads that trap go to the trap vector, and the path splits like
-any divergent branch. This respects the PC rule, since whether a thread traps
-depends on its own state. Where the trapped threads go, and what they may
-observe, is open.
+Dolunay has no traps. Where RISC-V would trap, the act is illegal instead
+(`../CONTRACT.md` §2, No traps), and the model ends the run as `illegal`. So a
+fault never splits a path, and there is no trap state to specify.
 
 ### 4.5 Consequences
 
-- **Kernels:** communication between the paths of one warp needs no fences; two
-  paths that hand off through `yield` see each other's stores. Mutual exclusion
+- **Kernels:** no communication needs fences, between the paths of one warp
+  or between warps (§3); two paths that hand off through `yield` see each
+  other's stores. Mutual exclusion
   between the paths of one warp needs no atomics either, because paths switch
   only at explicit points.
 - **Hardware:** a warp's later loads must see its earlier stores from any
   thread, which means a per-warp store queue with forwarding across threads
   rather than a per-thread one. Each instruction is atomic to other warps, so a
   lockstep access that a banked scratchpad serialises over several cycles must
-  keep other warps' conflicting accesses out until it completes.
+  keep other warps' conflicting accesses out until it completes. Warps take
+  turns (§3), so an implementation that overlaps them must make every memory
+  effect appear in that order; the simplest is a pipeline in which a stall of
+  any warp stalls every warp.
 
 ---
 
@@ -180,9 +183,6 @@ observe, is open.
    sets it (does `binit` survive?); the release condition, and which blocked
    paths a combination takes in. (The PC of a combined path is settled by the PC rule of §1:
    all its threads are at the same `bsync`.)
-2. **RVWMO with "warp" for "hart":** confirm by analysis that it holds, in
-   particular fences across threads and elements that hold several accesses.
-3. **Synchronisation:** the data instructions within a warp, and whether
+2. **Synchronisation:** the data instructions within a warp, and whether
    they may read threads outside the active path; the warp-level atomics, and
-   how both enter the WPO and the axioms of §3.
-4. **Traps:** whether there are any, and the semantics of §4.4.
+   how both enter the WPO and the memory order of §3.
