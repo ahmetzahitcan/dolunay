@@ -81,7 +81,7 @@ module control_unit
                 instr_o.fpu_op1_sel = FPU_OP1_SEL_UNDEFINED;
                 instr_o.fpu_op2_sel = FPU_OP2_SEL_UNDEFINED;
             end
-            30'b000000000000000000100000000100: begin // WDONE
+            30'b000000000000000000000000000010: begin // WDONE
                 `ifndef SYNTHESIS
                 sim__disasm_format_w = "wdone";
                 `endif
