@@ -150,3 +150,21 @@ to change. Under the current rules every `ss/` kernel ends as `illegal` in
 - **Timing CSRs.** `src/hpm.c` reads `cycle`, `instret`, `hpmcounter3` and
   `hpmcounter4` (lines 7-35), and `crt0.s` calls `log_hpms` after `main`. How
   the timing CSRs work in this variant is TBD (`CONTRACT.md` §2, Open).
+
+## F9 — Every unlisted SYSTEM-opcode word reads as zero
+
+Found 2026-12-08. Checked: `control_unit/control_unit.csv` rows `CSR_MHARTID`
+to `CSR_OTHER` (lines 68-82), `src/alu.sv:83`, against `CONTRACT.md` §2 (No
+traps) and `spec/ISA.md` §3.
+
+`CSR_OTHER` fixes only the opcode (`???????_?????_?????_???_?????_11100`), so
+it matches every SYSTEM word that no other row claims, and writes zero to `rd`
+(`ALU_FUNCT_ZERO`). No row writes a CSR. So, in the RTL:
+
+- an access to a CSR that does not exist reads as zero, and a write to a CSR
+  is ignored, where `CONTRACT.md` §2 makes both illegal;
+- `fflags`, `frm` and `fcsr` (`0x001`–`0x003`), and `xthrcnt` and `xwarpcnt`
+  (`0xCC3`, `0xCC4`), which `spec/ISA.md` §3 specifies, have no row, so they
+  read as zero and `fflags` cannot be written;
+- funct3 = 000 and 100, which are not CSR instructions (`ecall`, `ebreak`, and
+  a reserved funct3), decode as `CSR_OTHER` instead of being rejected.
