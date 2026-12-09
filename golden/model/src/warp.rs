@@ -294,7 +294,7 @@ impl Warp {
                 control = Some(Control::Finish);
                 uniform(fall_through)
             },
-            Binit { .. } | Bsync { .. } => todo!("barriers: TBD (spec/ISA.md §4)"),
+            Binit { .. } | Bsync { .. } => todo!("barriers (spec/BARRIERS.md): need writable memory"),
 
             // Every other instruction is executed by each thread of the active
             // path on its own state.

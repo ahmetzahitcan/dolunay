@@ -90,7 +90,7 @@ you learn there is not a requirement until it is written into the contract.
 ## 4. Variant discipline
 
 The next variant is in flux. Memory is being redesigned around scratchpad + DMA;
-geometry is undecided. Therefore:
+the number of warps is undecided. Therefore:
 
 - **Every variant-dependent behaviour goes behind a named interface or policy**,
   with a test showing the rest of the model does not depend on it. Its default
@@ -160,7 +160,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   - `src/illegal.rs`: the illegal acts the model detects, which end a run as
     `illegal`.
   - `src/geometry.rs`: the one place geometry is defined (§4): threads per
-    warp, warps per machine and the initial PC, all at placeholder values.
+    warp (32, `CONTRACT.md` §2); warps per machine and the initial PC, at
+    placeholder values.
 
   The previous designs' code is in git history (the Zig one up to the commit
   that replaced it, the Renode-hosted one under the tag `archive/renode`); do

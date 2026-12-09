@@ -1,10 +1,10 @@
 //! The machine's geometry. Every other module reads it from here and assumes
 //! nothing about its value (AGENTS.md §4).
 //!
-//! Geometry is undecided (CONTRACT.md §2). The value below is a placeholder,
-//! carried over from the Zig skeleton, until it is.
+//! Threads per warp are decided (CONTRACT.md §2, Geometry); warps per machine
+//! are not, and their value below is a placeholder until they are.
 
-/// Threads per warp. Placeholder.
+/// Threads per warp (CONTRACT.md §2, Geometry).
 pub const THREADS_PER_WARP: usize = 32;
 
 // Warps per machine. Placeholder.

@@ -144,7 +144,7 @@ pub enum Instruction {
     Sw { rs1: u8, rs2: u8, imm: u32 },
     Fsw { rs1: u8, rs2: u8, rm: u8, imm: u32 },
 
-    // Barrier operations: placeholders, TBD (golden/spec/ISA.md §4)
+    // Barrier operations (golden/spec/ISA.md §4, golden/spec/BARRIERS.md §5)
     Binit { rs1: u8, imm: u32 },
     Bsync { rs1: u8, imm: u32 },
 

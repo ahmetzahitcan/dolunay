@@ -4,8 +4,8 @@
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
-This document specifies the **atomic access**: the one memory operation that
-barriers and the warp-level atomics are built on (`../CONTRACT.md` §2,
+This document specifies the **atomic access**: the memory operation that the
+warp-level atomics are built on (`../CONTRACT.md` §2,
 Synchronisation). It adds no address space and no new kind of memory.
 §1–§3 are the rules; §4 is analysis; §5 lists what is open.
 
@@ -72,11 +72,9 @@ order.
 
 ### 4.3 Barriers
 
-A `bsync` that keeps its barrier in memory can be an atomic access that adds the
-active path's threads to the barrier word, followed by a change of path state
-that depends on the old value. That makes it atomic without a rule of its own.
-What the word holds, and the release condition, are specified in
-[`BARRIERS.md`](BARRIERS.md).
+`bsync` reads a barrier's two words and writes one of them in one element of
+the WPO ([`BARRIERS.md`](BARRIERS.md) §4), so it is atomic for the same reason
+as an atomic access (§2).
 
 ### 4.4 Candidate operations
 
@@ -94,7 +92,7 @@ The previous corpus needs: counters and allocation (add: `read_cnt` in
 check of the remaining size is not a fetch-add); reductions into memory (min,
 for the distance in `../../ss/kernels/nearn.c`, though its index, kept beside
 the distance with ties to the lower index, needs more than one word); barrier
-arrival (or of each thread's bit, as `bsync` does in §4.3); and locks and flags
+arrival (or of each thread's bit, as `bsync` does to *R*); and locks and flags
 (or with 1 is a test-and-set; and, or a store, releases), which is what
 `../../ss/src/mutex.c` builds from LR/SC. None of it needs swap.
 

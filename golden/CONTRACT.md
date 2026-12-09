@@ -135,7 +135,8 @@ detail, stop and ask for that detail to be written into this file *first*.
 - **Scratchpad accesses are synchronisation.** How threads are matched to banks
   is an implementation detail the model does not reproduce, but accesses to the
   scratchpad are expected to be visible synchronisation in their own right.
-- **Barriers.** A barrier is a word in memory with a fixed format, and `binit`
+- **Geometry.** A warp has 32 threads. How many warps a machine has is open.
+- **Barriers.** A barrier is a pair of words in memory with a fixed format, and `binit`
   and `bsync` work on it (`spec/BARRIERS.md`). A blocked thread needs no state
   outside memory.
 - **Synchronisation.** No A extension and no Zalrsc. Within a warp, custom
@@ -171,7 +172,7 @@ detail, stop and ask for that detail to be written into this file *first*.
 
 | Question | Why it matters | Where it lands |
 |---|---|---|
-| Geometry (warps × threads): at most 16 threads per warp (`spec/BARRIERS.md` §1) | How many threads exist; every kernel's indices | defined in one place; no other code assumes its value |
+| Warps per machine | How many warps exist; every kernel's indices | defined in one place; no other code assumes its value |
 | Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path; the warp-level atomics' operands and where the old value goes; a compare-and-swap or a warp-level LR/SC; which memory they apply to | What kernels can express | `spec/` |
 | Output descriptor: format, tolerance metric for floats (ULP, absolute, relative), NaN and signed zero | What "same output" means | the kernel corpus |
 | DMA interface: which instructions or CSRs (not MMIO, §2) | Hook surface; whether DMA is a scheduled agent | agent interface |
@@ -353,7 +354,7 @@ Use these words with these meanings, and do not resurrect retired ones:
 | **TBD**, **illegal** | The spec's words for a gap, and for something software must not do ([`spec/README.md`](spec/README.md#terminology)). The spec leaves nothing *unspecified* (§1). |
 | **output descriptor** | What a kernel declares as its output, and how each part is compared. |
 | **scratchpad** | The new memory hierarchy's on-core storage; banked, DMA-fed. |
-| **barrier** | A rendezvous object for the paths of a warp: a word in memory, identified by its address (`spec/BARRIERS.md`). |
+| **barrier** | A rendezvous object for the paths of a warp: a pair of words in memory, identified by its address (`spec/BARRIERS.md`). |
 | **observation** | The dump in §4: the only thing exchanged between implementations. |
 | ~~lane~~ | Retired for *thread*. |
 | ~~leader selection~~ | Previous variant's per-path memory coalescing. Do not implement speculatively. |

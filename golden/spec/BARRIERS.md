@@ -5,37 +5,34 @@
 [`README.md`](README.md#terminology).
 
 This document specifies `binit` and `bsync`, whose rules
-[`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §2 leaves to it. A barrier is a word in memory,
-and `bsync` is an atomic access to it ([`ATOMICS.md`](ATOMICS.md)). §1–§5 are
-the rules; §6 is analysis.
+[`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §2 leaves to it. A barrier is a pair
+of words in memory. §1–§5 are the rules; §6 is analysis.
 
-Below, *P* is the set of threads of the active path, and *N* is the number of
-threads per warp.
+Below, *P* is the set of threads of the active path.
 
-## 1. The barrier word
+## 1. The barrier
 
-A barrier is a naturally aligned 32-bit word in memory that a store may write.
-Software chooses its address and passes it to `binit` and `bsync`. The word
-holds two sets of threads of one warp, as masks in which bit *t* stands for
-thread *t*:
+A barrier is a naturally aligned 8-byte pair of words in memory that a store may
+write. Software chooses its address and passes it to `binit` and `bsync`. The
+pair holds two sets of threads of one warp, as masks in which bit *t* stands
+for thread *t*:
 
-| Bits | Field | Meaning |
+| Address | Field | Meaning |
 |---|---|---|
-| `2N-1 : N` | *E* | the **expected** threads |
-| `N-1 : 0` | *R* | the threads that have **arrived** |
-| `31 : 2N` | — | zero |
+| *A* | *E* | the **expected** threads |
+| *A* + 4 | *R* | the threads that have **arrived** |
 
-This format requires *N* ≤ 16.
+With 32 threads per warp (`../CONTRACT.md` §2), each mask fills its word.
 
 As for an atomic access ([`ATOMICS.md`](ATOMICS.md) §1), every thread of the
-active path supplies the same address, and anything else is illegal; a
-misaligned address, an unmapped one, or one in memory that cannot be written is
+active path supplies the same address, and anything else is illegal; an
+address that is not 8-byte aligned, an unmapped one, or one in memory that cannot be written is
 illegal (`../CONTRACT.md` §2, No traps).
 
-## 2. Words that hold a barrier
+## 2. Pairs that hold a barrier
 
-A word **holds a barrier** from a `binit` that writes it until it is written by
-anything other than `binit` or `bsync`. The barrier belongs to the warp that
+A pair **holds a barrier** from a `binit` that writes it until either word is
+written by anything other than `binit` or `bsync`. The barrier belongs to the warp that
 executed that `binit`. It is:
 
 - **idle** while *R* is empty;
@@ -43,30 +40,31 @@ executed that `binit`. It is:
   are those whose threads are in *R*;
 - **spent** once *R* = *E*.
 
-While a word holds a barrier:
+While a pair holds a barrier:
 
-- reading it other than by `bsync` is illegal: loads, atomic accesses, other
-  warps, and DMA;
-- writing it while the barrier is waiting is illegal, whoever writes it,
-  `binit` included;
-- writing it from a warp other than the barrier's is illegal unless the
+- reading either word other than by `bsync` is illegal: loads, atomic accesses,
+  other warps, and DMA;
+- writing either word while the barrier is waiting is illegal, whoever writes
+  it, `binit` included;
+- writing either word from a warp other than the barrier's is illegal unless the
   barrier is spent: stores, atomic accesses and `binit`.
 
 ## 3. `binit`
 
-`binit` writes, once for the active path, the barrier word *E* = *P*, *R*
-empty. It is one store, not one per thread, so the store-conflict rule
+`binit` writes, once for the active path, the pair *E* = *P*, *R* empty. It is
+one access, not one per thread, so the store-conflict rule
 ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §3) does not apply among its
 threads.
 
 ## 4. `bsync`
 
-`bsync` is an atomic access to the barrier word ([`ATOMICS.md`](ATOMICS.md)
-§1) that writes no register. With *E* and *R* read from the word:
+`bsync` is one element of the warp program order, atomic like every other
+([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §1). It reads *E* and *R*, writes
+no register, and:
 
-1. If the word holds no barrier, the barrier belongs to another warp, *P* is
+1. If the pair holds no barrier, the barrier belongs to another warp, *P* is
    not contained in *E*, or *P* and *R* share a thread, the `bsync` is illegal.
-2. Let *R′* = *R* ∪ *P*. The `bsync` writes *E* and *R′* to the word.
+2. Let *R′* = *R* ∪ *P*. The `bsync` writes *R′* to *A* + 4.
 3. If *R′* ≠ *E*, the `bsync` **blocks**: the active path becomes blocked on
    the barrier, and the path at the front of the queue becomes active
    ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §2, which also makes this
@@ -98,7 +96,7 @@ These are the encodings of `../../control_unit/control_unit.csv` and of
 
 ### 6.1 Parity with the RTL
 
-All of a barrier's state is in its word, with a fixed format, so the
+All of a barrier's state is in its two words, with a fixed format, so the
 observation's memory dump shows it, and a model and an RTL are compared on it
 bitwise (`../CONTRACT.md` §4); no line of its own is needed. The rules of §2
 and §4 that make an act illegal cost that comparison nothing, because only
@@ -109,7 +107,7 @@ whose, only to detect those acts; that record is not part of the observation.
 
 A blocked thread exists only as a bit in *R*, and its registers. Its PC is not
 needed: every thread a release combines is at the same `bsync`, so they all
-continue after it. §2 makes the word unreadable and, while threads are blocked,
+continue after it. §2 makes the pair unreadable and, while threads are blocked,
 unwritable, so nothing can disturb that record.
 
 ### 6.3 Why a write to a waiting barrier is illegal at once
@@ -133,5 +131,5 @@ and releases at once. On a hart, a barrier changes no path state.
 
 ### 6.6 Geometry
 
-The format fixes *N* ≤ 16 for every implementation; the geometry is otherwise
-open (`../CONTRACT.md` §2).
+Each mask is one word, which fits the 32 threads per warp of
+`../CONTRACT.md` §2. A banked scratchpad can read both words in one access.

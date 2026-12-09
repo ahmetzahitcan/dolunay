@@ -25,7 +25,7 @@ New here? Read in this order:
 | Code | **a skeleton** — the Rust package in `model/`, linked against Berkeley SoftFloat: the decoder; the RV32I and F semantics; a machine of warps stepped one instruction of the active path at a time; branches and `jalr` splitting the active path by next PC; `lw`, `flw`, `lb`, `lbu`, `lh`, `lhu`, `sb`, `sh`, `sw`, and `fsw`, atomic per instruction, with store conflicts illegal; reads of unwritten registers illegal; the CSRs and the Zicsr instructions; `yield` and `wdone`; warps taking turns in order of ID, skipping a finished warp; read-only inspectors over a machine. Barriers are `todo!()` until the model has writable memory; `fence` and the timing CSRs are `todo!()`, TBD in the spec |
 | Memory | a 4 KiB ROM at address 0 and a temporary debug region that prints its accesses (labelled in the code as not part of the spec, to be removed); no scratchpad or DMA yet. **While it exists, the debug region contradicts `CONTRACT.md` §2**: no memory-mapped I/O, no access with a side effect beyond the read or write |
 | Kernel build | the previous variant's kernels, to be rewritten; the build scripts call `riscv32-unknown-elf-*`, and each machine supplies shims (`CONTRACT.md` §5) |
-| Geometry | **undecided** — defined in one place (`model/src/geometry.rs`), assumed nowhere else; threads per warp, warps per machine and the initial PC are placeholders there |
+| Geometry | 32 threads per warp (`CONTRACT.md` §2); warps per machine **undecided** — defined in one place (`model/src/geometry.rs`), assumed nowhere else; warps per machine and the initial PC are placeholders there |
 
 ## Building and running
 
