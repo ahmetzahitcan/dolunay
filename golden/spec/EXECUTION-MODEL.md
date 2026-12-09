@@ -48,26 +48,24 @@ the same case. When the set has more than one element:
 - every other path keeps its state.
 
 **The PC rule.** A thread's next PC is a function of its own PC and
-registers, and of memory and warp registers as the spec orders them at that
-instruction. It never depends on another thread's PC or registers, in its own
-path or any other. The rule constrains only the PC: an instruction may move
-data between threads. Warp registers are written only by instructions that take
-effect for the whole path at once. So where a path splits is a fact about each
-thread alone.
+registers, and of memory as the spec orders it at that instruction. It never
+depends on another thread's PC or registers, in its own path or any other. The
+rule constrains only the PC: an instruction may move data between threads. So
+where a path splits is a fact about each thread alone.
 
 Further rules:
 
 - **`yield`** puts the active path at the back of the queue and makes the path
   at the front active. The set of paths does not change. With no paused path,
   `yield` does nothing.
-- **`bsync`** is the only way paths combine. Its details are to be decided
-  (§5); it does one of two things:
+- **`bsync`** is the only way paths combine. Its rules are in
+  [`BARRIERS.md`](BARRIERS.md); it does one of two things:
   - makes the active path blocked and the path at the front of the queue
     active; or
   - combines the active path with a set of blocked paths into one active path.
 
-  Which of the two happens is decided by a release condition still to be
-  written, not left to the implementation. A `bsync` whose release condition
+  Which of the two happens is decided by the release condition of
+  [`BARRIERS.md`](BARRIERS.md) §4, not left to the implementation. A `bsync` whose release condition
   does not hold while no path is paused is **illegal**: it would leave the warp
   without an active path. A correctly used barrier never gets there, because
   once every other path is blocked, the condition holds.
@@ -177,10 +175,6 @@ fault never splits a path, and there is no trap state to specify.
 
 ## 5. TBD
 
-1. **`bsync`:** what identifies a barrier; the expected set of threads and who
-   sets it (does `binit` survive?); the release condition, and which blocked
-   paths a combination takes in. (The PC of a combined path is settled by the PC rule of §1:
-   all its threads are at the same `bsync`.)
-2. **Synchronisation:** the data instructions within a warp, and whether
-   they may read threads outside the active path; the warp-level atomics, and
-   how both enter the WPO and the memory order of §3.
+1. **Synchronisation:** the data instructions within a warp, and whether
+   they may read threads outside the active path; the operations of the
+   warp-level atomics ([`ATOMICS.md`](ATOMICS.md) §5).

@@ -1,7 +1,7 @@
 # Golden Model Contract
 
 **Status: authoritative for everything under `golden/`.** Written 2026-11-04;
-amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26 and 2026-12-05 for the redesign. History is in
+amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05 and 2026-12-09 for the redesign. History is in
 git.
 
 This file says what the golden model *is*, what it must guarantee, and what it is
@@ -135,9 +135,9 @@ detail, stop and ask for that detail to be written into this file *first*.
 - **Scratchpad accesses are synchronisation.** How threads are matched to banks
   is an implementation detail the model does not reproduce, but accesses to the
   scratchpad are expected to be visible synchronisation in their own right.
-- **Barriers.** The barrier algorithm is expected to change. The barrier context
-  may move out of memory, possibly into **warp-level registers** — so per-warp
-  named state is part of the machine's state space.
+- **Barriers.** A barrier is a word in memory with a fixed format, and `binit`
+  and `bsync` work on it (`spec/BARRIERS.md`). A blocked thread needs no state
+  outside memory.
 - **Synchronisation.** No A extension and no Zalrsc. Within a warp, custom
   instructions pass data between the threads of the active path; between warps,
   warp-level atomics with A's semantics execute once for the active path, under
@@ -160,7 +160,8 @@ detail, stop and ask for that detail to be written into this file *first*.
 - **Specification.** The ratified RISC-V specifications plus Dolunay's
   specification documents in [`spec/`](spec/) — custom instructions, custom
   CSRs, exemptions from the standard, and the execution model.
-  `spec/ISA.md` and `spec/EXECUTION-MODEL.md` are approved, with TBD sections.
+  `spec/ISA.md`, `spec/EXECUTION-MODEL.md`, `spec/ATOMICS.md` and
+  `spec/BARRIERS.md` are approved, with TBD sections.
   A custom instruction or CSR they do not specify is a labelled placeholder in
   the code.
 - **Repository.** The model lives here; the ISA specification is shared with the
@@ -170,12 +171,9 @@ detail, stop and ask for that detail to be written into this file *first*.
 
 | Question | Why it matters | Where it lands |
 |---|---|---|
-| Geometry (warps × threads) | How many threads exist; every kernel's indices | defined in one place; no other code assumes its value |
-| Reconvergence: paths combine only through `bsync`, never implicitly, at the PC their threads share — but `bsync`'s identity, expected set and release condition are open | Path bookkeeping; barrier semantics | `spec/EXECUTION-MODEL.md` |
+| Geometry (warps × threads): at most 16 threads per warp (`spec/BARRIERS.md` §1) | How many threads exist; every kernel's indices | defined in one place; no other code assumes its value |
 | Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path; the warp-level atomics' operands and where the old value goes; a compare-and-swap or a warp-level LR/SC; which memory they apply to | What kernels can express | `spec/` |
 | Output descriptor: format, tolerance metric for floats (ULP, absolute, relative), NaN and signed zero | What "same output" means | the kernel corpus |
-| Barrier context: memory, warp registers, or model-internal? | What is observable | sync interface |
-| Barrier release rule | Semantics | sync interface |
 | DMA interface: which instructions or CSRs (not MMIO, §2) | Hook surface; whether DMA is a scheduled agent | agent interface |
 | A termination class for a provably stuck run, such as a thread spinning on `j .`: widen `deadlock` or add a class; which cases; per warp or per machine | What guarantee 2 reports for kernels that hang without deadlocking | §1, §4 |
 | How the timing CSRs (`cycle`, `time`, `instret`, the HPM counters) work in this variant | What kernels can measure on the machine | `spec/` |
@@ -257,13 +255,12 @@ geometry      <warps>x<threads>
 termination   all-wdone | timeout | deadlock | illegal
 illegal       warp <w> threads=0x<mask> pc=0x<hex>: <rule broken>
 thread <w>.<t> pc=0x<hex> fflags=0x<hex>
-warp <w>      wreg[<name>]=0x<hex>
 spad          0x<addr> : <hex bytes ...>
 ```
 
 The `illegal` line appears only with `termination illegal`. `fflags` is
-per-thread state. Barrier state has no line yet: what it is depends on
-`bsync`, which is open (§2).
+per-thread state. Barrier state is in memory, so the `spad` lines show it
+(`spec/BARRIERS.md`).
 
 How an observation is compared depends on what it is compared with:
 
@@ -356,7 +353,7 @@ Use these words with these meanings, and do not resurrect retired ones:
 | **TBD**, **illegal** | The spec's words for a gap, and for something software must not do ([`spec/README.md`](spec/README.md#terminology)). The spec leaves nothing *unspecified* (§1). |
 | **output descriptor** | What a kernel declares as its output, and how each part is compared. |
 | **scratchpad** | The new memory hierarchy's on-core storage; banked, DMA-fed. |
-| **barrier** | A rendezvous object for the paths of a warp. Its *implementation* (memory, registers, model-internal) is a knob; its *identity* is an address or name the software passes. |
+| **barrier** | A rendezvous object for the paths of a warp: a word in memory, identified by its address (`spec/BARRIERS.md`). |
 | **observation** | The dump in §4: the only thing exchanged between implementations. |
 | ~~lane~~ | Retired for *thread*. |
 | ~~leader selection~~ | Previous variant's per-path memory coalescing. Do not implement speculatively. |

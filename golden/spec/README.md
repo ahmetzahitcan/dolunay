@@ -7,7 +7,8 @@ so.
 |---|---|
 | [`ISA.md`](ISA.md) | approved, with TBD sections — extensions, exemptions, CSRs, custom instructions |
 | [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) | approved, with TBD sections — warp program order, paths, lockstep, memory axioms |
-| [`ATOMICS.md`](ATOMICS.md) | draft — warp-level atomic accesses, the basis of barriers and atomics |
+| [`ATOMICS.md`](ATOMICS.md) | approved, with TBD sections — warp-level atomic accesses, the basis of barriers and atomics |
+| [`BARRIERS.md`](BARRIERS.md) | approved — `binit` and `bsync` |
 
 The machine is specified by the ratified RISC-V specifications plus the
 documents in this directory. They cover more than the ISA, each with exact

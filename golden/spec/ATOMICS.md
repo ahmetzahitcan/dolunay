@@ -1,7 +1,7 @@
 # Warp-level atomic accesses
 
-**Status: draft, not approved.** Nothing here is authoritative until the
-maintainer approves it. *TBD* and *illegal* have the meanings in
+**Status: approved 2026-12-09.** Sections marked TBD are not written yet.
+*TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
 This document specifies the **atomic access**: the one memory operation that
@@ -75,8 +75,8 @@ order.
 A `bsync` that keeps its barrier in memory can be an atomic access that adds the
 active path's threads to the barrier word, followed by a change of path state
 that depends on the old value. That makes it atomic without a rule of its own.
-What the word holds, and the release condition, are
-[`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §5.1.
+What the word holds, and the release condition, are specified in
+[`BARRIERS.md`](BARRIERS.md).
 
 ### 4.4 Candidate operations
 

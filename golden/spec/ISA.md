@@ -63,15 +63,18 @@ counters) are TBD.
 ## 4. Custom instructions
 
 Custom instructions use the custom-0 major opcode, `0001011` (unprivileged
-ISA, "RISC-V base opcode map"), with funct3 selecting the instruction. Each
-one below is the single word given: every field other than the opcode and
-funct3 is zero. The rest of custom-0 is TBD.
+ISA, "RISC-V base opcode map"), with funct3 selecting the instruction.
+`wdone` and `yield` are the single word given: every field other than the
+opcode and funct3 is zero. `binit` and `bsync` are I-type
+([`BARRIERS.md`](BARRIERS.md) §5). The rest of custom-0 is TBD.
 
 | Word | funct3 | Instruction | What it does |
 |---|---|---|---|
 | `0x0000000B` | `000` | `wdone` | finishes the warp. Legal only when the active path holds every thread of the warp ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §2); the warp then takes no more turns (§3) |
 | `0x0000400B` | `100` | `yield` | passes control to the front of the queue of paused paths ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §2) |
+| I-type | `001` | `binit imm(rs1)` | makes a barrier at `x[rs1] + imm` ([`BARRIERS.md`](BARRIERS.md) §3) |
+| I-type | `010` | `bsync imm(rs1)` | arrives at that barrier, and blocks or releases ([`BARRIERS.md`](BARRIERS.md) §4) |
 
-TBD, with their encodings: `binit` and `bsync`
-([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §5.1); the instructions that
-pass data between the threads of a path; and the warp-level atomics (§5.2).
+TBD, with their encodings: the instructions that pass data between the
+threads of a path ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §5.1); and the
+warp-level atomics ([`ATOMICS.md`](ATOMICS.md)).

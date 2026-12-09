@@ -19,7 +19,7 @@ choices an agent made on the way. When something is not settled, ask (§5).
 |---|---|---|
 | [`AGENTS.md`](AGENTS.md) | these working rules | binding on agents |
 | [`CONTRACT.md`](CONTRACT.md) | what the model is, guarantees, decided vs. open, inputs, observation format | **authoritative** |
-| [`spec/`](spec/) | Dolunay's specification documents: the ISA and the execution model, both approved with TBD sections | **authoritative** once approved; a draft is not |
+| [`spec/`](spec/) | Dolunay's specification documents: the ISA, the execution model, atomic accesses and barriers, approved with TBD sections | **authoritative** once approved; a draft is not |
 | [`README.md`](README.md) | orientation, status, how to build and run, what to do next | informative |
 | [`FINDINGS.md`](FINDINGS.md) | disagreements and defects found outside `golden/`, to be reported | informative; append to it |
 
@@ -90,7 +90,6 @@ you learn there is not a requirement until it is written into the contract.
 ## 4. Variant discipline
 
 The next variant is in flux. Memory is being redesigned around scratchpad + DMA;
-barrier logic is expected to change and may move into warp-level registers;
 geometry is undecided. Therefore:
 
 - **Every variant-dependent behaviour goes behind a named interface or policy**,
@@ -104,8 +103,8 @@ geometry is undecided. Therefore:
   specifies a custom instruction, any in the code is a placeholder labelled as
   such.
 - Do not implement leader selection or TLS speculatively. They may not exist in
-  the next variant. Paths *do* exist, but their open rule, `bsync`, goes
-  behind an interface until `spec/` defines it.
+  the next variant. Paths *do* exist, and `bsync` is specified in
+  `spec/BARRIERS.md`.
 
 ## 5. Ask; do not decide
 
@@ -142,9 +141,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     which applies it; so an illegal instruction changes nothing
     (`CONTRACT.md` §1, guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
     are in, with two threads storing to overlapping bytes illegal. The CSR
-    instructions (`Thread::eval_csr`), `yield` and `wdone` are in; barriers,
-    `fence` and the timing CSRs are `todo!()`, because the spec leaves them
-    TBD. After a split, the part
+    instructions (`Thread::eval_csr`), `yield` and `wdone` are in; barriers
+    are `todo!()` until the model has writable memory, and `fence` and the
+    timing CSRs because the spec leaves them TBD. After a split, the part
     holding the path's leader (its thread with the lowest ID) stays active,
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).
@@ -166,8 +165,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   The previous designs' code is in git history (the Zig one up to the commit
   that replaced it, the Renode-hosted one under the tag `archive/renode`); do
   not restore it.
-- The custom instructions are `yield` and `wdone` (`spec/ISA.md` §4);
-  `binit` and `bsync` are placeholders with the previous variant's encodings.
+- The custom instructions are `yield`, `wdone`, `binit` and `bsync`
+  (`spec/ISA.md` §4); `binit` and `bsync` are specified (`spec/BARRIERS.md`),
+  and not implemented yet.
 - How to build is in [`README.md`](README.md#building-and-running). The tests
   check that SoftFloat is linked with its RISC-V specialization and keeps its
   state per host thread, the F semantics, the decoder on hand-encoded words, a
