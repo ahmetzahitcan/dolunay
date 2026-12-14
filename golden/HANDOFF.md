@@ -43,10 +43,9 @@ Recorded in the drafts, listed here so the next agent knows they are settled
 
 ## What comes next
 
-1. **Signals.** `RACES.md` §6.1 holds a proposal (one flag per ID; raising a
-   raised flag illegal; operations on one ID ordered by happens-before) that
-   the maintainer did **not** yet understand or approve. Explain it with a
-   concrete two-warp example first, then the rule; then ask.
+1. **Signals.** Drafted in `RACES.md` §3.1, §5 and §6 (2026-12-14): a count
+   per ID, `wait` with a target kept by the kernel. What remains is
+   `RACES.md` §6.1, and §7's wording for `CONTRACT.md` and `ISA.md`.
 2. **Which warps provably never end** (`RACES.md` §6.2): proposed, a control
    transfer to the instruction itself, such as `j .`.
 3. **The third integer read port** that `dma.get`/`dma.put` need

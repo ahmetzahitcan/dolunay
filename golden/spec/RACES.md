@@ -55,16 +55,68 @@ or, do conflict: their order changes the word.
    accesses;
 3. a transfer's accesses happen before every `dma.wait` whose handle names
    that transfer, or a later transfer of the same warp — whichever of those
-   waits completes it, and whichever finds it already complete.
+   waits completes it, and whichever finds it already complete;
+4. for each signal ID *s*, the *j*-th `sig s` happens before every `wait s`
+   whose target is *j* or beyond (§3.1).
 
 Edge 3 does not depend on which wait completes the transfer, and so not on
 the interleaving. Atomic accesses add no edges: the exception of §2 only stops
 them from conflicting.
 
-So the only synchronisation between warps is the DMA handle: warp B
-continues past a wait for warp A's *k*-th transfer only once A has issued it
-([`MEMORY.md`](MEMORY.md) §3.3), and everything A did before that issue
-happens before everything B does after the wait.
+So there are two kinds of synchronisation between warps: DMA handles, and
+signals (§3.1). For a handle, warp B continues past a wait for warp A's
+*k*-th transfer only once A has issued it ([`MEMORY.md`](MEMORY.md) §3.3),
+and everything A did before that issue happens before everything B does after
+the wait.
+
+### 3.1 Signals
+
+A **signal** is named by an **ID**, a number the kernel chooses and passes in
+a register; how many IDs there are is TBD (§6). Each ID has a **count**: how
+many `sig`s on it have taken effect. It starts at zero.
+
+- `sig rs1` adds one to the count of *s* = `x[rs1]`.
+- `wait rs1, rs2` waits for the count of *s* = `x[rs1]` to reach the
+  **target** *t* = `x[rs2]`: the warp **waits** — it executes nothing, on any
+  of its paths — until the count of *s* is at least *t*. If it already is,
+  the warp continues at once.
+
+The kernel keeps its own targets: a warp that waits for *N* more `sig`s
+adds *N* to the target it waited for last. As for an atomic access
+([`ATOMICS.md`](ATOMICS.md) §1), each instruction executes **once for the
+active path**: every thread of the active path supplies the same ID, and for
+`wait` the same target; anything else is illegal, and so is an ID that does
+not exist.
+
+The *j*-th `sig s` is the *j*-th to take effect. One rule makes that
+numbering the same in every interleaving. A `wait` with target *t* **splits**
+*s* at *t*, and:
+
+> For every split of *s* at *t*, each of the first *t* `sig`s on *s* happens
+> before each later one. Anything else is illegal.
+
+Between two splits the `sig`s need no order, as atomic adds that discard the
+old value need none (§2): a wait sees only how many there are.
+
+Example: a producer and three consumers, each keeping its target in `t`; the
+IDs are written as numbers for short.
+
+```
+# producer                    # each consumer
+  li   t, 0                     li   t, 0
+loop:                         loop:
+  fill buffer                   addi t, t, 1
+  sig  5                        wait 5, t
+  addi t, t, 3                  use buffer
+  wait 6, t                     sig  6
+  j    loop                     j    loop
+```
+
+Each consumer's next `sig 6` comes after its next `wait 5`, which comes after
+the producer's next `sig 5`, which comes after the producer's `wait 6` that
+split 6 there. So the rule holds without anything added to the code.
+
+A warp whose target is never reached waits forever (§5.3).
 
 ## 4. Races
 
@@ -75,15 +127,21 @@ This rule subsumes the lock of [`MEMORY.md`](MEMORY.md) §3.4: an access to a
 block in flight is a race unless it happens before the issue or after a wait
 that covers the transfer.
 
+Breaking the rule of §3.1 is illegal like a race, and reported like one: the
+two `sig`s, and the `wait` that made the split.
+
 ## 5. Analysis
 
 ### 5.1 Why a race-free kernel is deterministic
 
 Every edge of happens-before (§3) is fixed by the warps' own programs: the
-WPO by each warp's code, and the edges of the DMA handles by the handles,
-which each warp computes from its own count
-([`MEMORY.md`](MEMORY.md) §5.4). So in a race-free kernel, by induction over
-the accesses of any interleaving:
+WPO by each warp's code; the edges of the DMA handles by the handles, which
+each warp computes from its own count ([`MEMORY.md`](MEMORY.md) §5.4); and
+the edges of signals by the targets, which each warp computes itself, and by
+the numbering of the `sig`s, which the rule of §3.1 makes the same in every
+interleaving: each of the first *t* `sig`s on an ID happens before each later
+one, so no interleaving can take a later one first. So in a race-free kernel,
+by induction over the accesses of any interleaving:
 
 - every load has one latest write to each byte it reads, in happens-before:
   conflicting writes are ordered, and atomic accesses exempt from §2 leave the
@@ -114,6 +172,15 @@ instructions as in the reference run, with the same happens-before. The two
 racing accesses therefore occur in the reference run too, and are unordered
 there as well: the model reports the race. A race-free reference run proves
 the kernel race-free in every interleaving.
+
+For signals the model keeps, for each ID, the clock of each `sig` and the
+join of the clocks of the first *j* `sig`s, for every *j*. A `wait` with
+target *t* joins the *t*-th of those into its warp's clock: edge 4 of §3.
+The rule of §3.1 is checked from both sides, since a split is known only
+once a `wait` makes it: a `sig` against the largest split below it made so
+far, and a `wait` against the `sig`s already past its target. A broken split
+is reported as the first race is, by the same argument: the two `sig`s and
+the `wait`. The lag rule (§6.1.1) bounds how many joins the model must keep.
 
 What the model reports is the two accesses: warp, PC and threads of each, and
 the byte. That points at the cause, as the illegal acts of
@@ -150,6 +217,18 @@ only once no thread can execute. Whether a warp is stuck is the same in every
 interleaving (§5.1), so the termination class is too; §7 gives the wording
 for `../CONTRACT.md`.
 
+A warp waiting on a signal waits for no particular warp: any warp that can
+still run may yet send the `sig`. So it adds no edge to the graph, and the
+model can find it stuck only once no warp can run: when every warp that has
+not executed `wdone` is waiting, for a transfer or a signal, or stuck. Then
+the run ends as `deadlock`, and the report names each waiting warp with its
+ID and target. If some warp has instead run out of its budget (§5.4), it
+might still have sent the `sig`, so the run ends as `timeout`. Signals thus
+give up the early report that handles give: a warp waiting for a `sig` no one
+will send is reported only once the rest of the machine has stopped too.
+Whether a target is ever reached is a property of the programs, the same in
+every interleaving (§5.1).
+
 What the walk cannot see is a warp that never issues the transfer because it
 runs forever, for example spinning on `j .`. A warp that **provably** never
 ends is illegal (maintainer), as a stuck warp is: which cases count as proof
@@ -181,7 +260,9 @@ a kernel with either is invalid, and the observation names the warp.
   (`../../ss/src/shared_heap.c`). Work is divided between warps statically,
   by warp ID, instead. Within a warp nothing changes: paths still switch in
   the fixed order, and atomic accesses between its paths are ordered by its
-  WPO.
+  WPO. Signals (§3.1) keep the patterns whose outcome does not depend on
+  timing: a pipeline of a producer and its consumers, and a barrier over
+  warps, built by the kernel.
 - **Atomic accesses between warps** remain useful only for reductions into a
   word that is read after a wait: a counter, a histogram bin, a minimum.
 
@@ -190,34 +271,53 @@ a kernel with either is invalid, and the observation names the warp.
 With one warp, every access is ordered by its WPO, nothing conflicts, and the
 spec is the execution model as it stands. With one thread per warp, each warp
 is a hart, and §4 is the data-race freedom of C11 restricted to programs whose
-only synchronisation is the DMA handle.
+only synchronisation is DMA handles and signals.
+
+With one warp, a `wait` whose target its own earlier `sig`s have not reached
+waits forever.
+
+### 5.7 Signals in the hardware
+
+The hardware keeps one count per ID, reset to zero, and nothing per warp, so
+its cost grows with the number of IDs, not of warps.
+
+- `sig` increments one count. If at most one instruction of the machine takes
+  effect per cycle, no two `sig`s meet, and the increment needs no
+  arbitration.
+- `wait` reads two registers and compares the count with the target, modulo
+  the count's range; the lag rule (§6.1.1) makes the comparison unambiguous.
+  A `wait` that fails does not advance its warp's PC and executes again on
+  the warp's next turn; no other warp stalls. Counts only grow, so a `wait`
+  that reads a stale count is only delayed, never let through early.
+- Whether a warp's next turn comes for free depends on the pipeline: if each
+  warp has a slot of its own, a failing `wait` costs its own slot and nothing
+  else; with fewer warps than stages the scheduler must skip a waiting warp.
+- The rule of §3.1, and every thread supplying the same ID and target, are
+  checked by the model only: an implementation need execute only valid
+  kernels.
 
 ## 6. TBD
 
-1. **Signals between warps:** `sig rs1` and `wait rs1`, with signal IDs
-   chosen by the kernel and passed in a register (maintainer). What a signal
-   ID holds, how one is reused, and what `wait` synchronises with are TBD;
-   if the race analysis needs it, signals may be tied to warps (maintainer).
-
-   **Proposal, not yet understood or approved by the maintainer** (2026-12-13):
-   a signal ID names one flag. `sig s` raises flag `s`; `wait s` waits until
-   it is up, lowers it, and gets a happens-before edge from that `sig`.
-   Raising a flag that is already up is illegal, and every two operations on
-   one ID from different warps must be ordered by happens-before, the edge
-   from a `sig` to its `wait` included. Then each ID's operations alternate
-   `sig`, `wait`, `sig`, `wait`, and the *k*-th wait pairs with the *k*-th
-   signal in every interleaving, so §5.1 holds. The model checks it as a race
-   on one more location per ID. Example of reuse: a producer fills a buffer,
-   `sig 5`, `wait 6`; the consumer `wait 5`, uses it, `sig 6`. Costs: a flag
-   wakes one waiter; stuck warps (§5.3) are found only once every unfinished
-   warp waits, since the model cannot know who will raise a flag — tying
-   signals to warps would restore early detection.
+1. **Signals (§3.1).** Open:
+   1. **How many IDs,** and the width of a count; how far a target may lie
+      from its count before a wait becomes ambiguous (proposal: less than
+      half the count's range, illegal otherwise).
+   2. **Encodings.** `wait` reads two registers, so it needs an R-type
+      format, which neither custom opcode has ([`MEMORY.md`](MEMORY.md) §4),
+      or the ID and target packed in one register, as a DMA handle packs a
+      warp ID and a count.
+   3. **The observation:** counts are architectural state, which G2 compares
+      bitwise; `../CONTRACT.md` §4 has no line for them.
+   4. **Zero-length transfers as signals** ([`MEMORY.md`](MEMORY.md) §6.6):
+      signals may make them unnecessary.
 2. **Which warps provably never end** (§5.3): at least a control transfer to
    the instruction itself, such as `j .`.
 
-There is no barrier over warps (maintainer): warps and threads are too
-different in the RTL to share `bsync`'s mechanism, and a second barrier
-mechanism beside it and the signals is not worth its cost.
+There is no barrier over warps in the hardware (maintainer): warps and
+threads are too different in the RTL to share `bsync`'s mechanism, and a
+second mechanism beside it and the signals is not worth its cost. A kernel
+builds one from signals: each of *W* warps executes `sig s`, adds *W* to its
+target, and executes `wait s`.
 
 There are no floating-point atomic operations (maintainer): none is
 order-independent, so §2 could not exempt them, and they would cost the RTL
