@@ -1,7 +1,7 @@
 # Golden Model Contract
 
 **Status: authoritative for everything under `golden/`.** Written 2026-11-04;
-amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05 and 2026-12-09 for the redesign. History is in
+amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09 and 2026-12-14 for the redesign. History is in
 git.
 
 This file says what the golden model *is*, what it must guarantee, and what it is
@@ -44,10 +44,11 @@ described in [`AGENTS.md`](AGENTS.md) §6.
 
 The spec is **deterministic**: every behaviour is specified, TBD or illegal,
 and none is left to the implementation's choice. Within a warp, the spec fixes
-which path executes next; between warps, the order in which their instructions
-take effect (§2, Scheduling). So a program and its initial state determine one
-execution, and an implementation is **correct** when it performs that
-execution.
+which path executes next. Between warps it does not fix the order of their
+instructions, but a race between warps is illegal (`spec/RACES.md`), and
+every order gives a race-free kernel the same result. So a valid kernel and
+its initial state determine one result, and an implementation is **correct**
+when it produces it.
 
 No order within one lockstep instruction is observable: its threads either all
 load or all store, stores to overlapping bytes are **illegal**, and the
@@ -65,18 +66,24 @@ holds. How the run ends (§4 `termination`) is always part of the output.
    observable may depend on wall-clock time, host-thread scheduling, hash-set
    ordering, or file enumeration order.
 2. **Termination is classified, never rescued.** A run ends as `all-wdone`, when
-   every warp has executed `wdone`; `deadlock`, when no thread can execute,
-   which is exact; `timeout`, when an instruction budget runs out; or `illegal`,
-   when the model detects an act the spec makes *illegal* (`spec/README.md`),
-   such as `wdone` from a path that does not hold the whole warp.
+   every warp has executed `wdone`; `timeout`, when every warp that has not
+   executed `wdone` has run out of its own instruction budget
+   (`spec/RACES.md` §5.4); or `illegal`, when the model detects an act the
+   spec makes *illegal* (`spec/README.md`), such as `wdone` from a path that
+   does not hold the whole warp, or a **stuck warp**: one that has not
+   executed `wdone` and can never execute again — all its paths blocked,
+   waiting for a transfer that can never be issued, or waiting for a signal
+   once no warp can run (`spec/RACES.md` §5.3). The model finds a stuck warp
+   exactly.
    An instruction that is illegal on any thread of the active path has no
    effect: the observation shows the state from before it.
    Non-termination in general is undecidable, so `timeout` is a report, not a
-   verdict. The model may report a stronger class (such as a proven livelock)
-   only with a proof from the run. It names the stuck threads, and never rescues
-   a kernel that does not terminate. A kernel whose paths hand off through
-   `yield` must complete; it would deadlock only under a model that does not
-   honour `yield`, so such kernels test the model's scheduling.
+   verdict. A warp that provably never ends is illegal (`spec/RACES.md`
+   §6.2). `illegal` wins over `timeout`. The model names the stuck warps and
+   their threads, and never rescues a kernel that does not terminate. A
+   kernel whose paths hand off through `yield` must complete; it would be
+   stuck only under a model that does not honour `yield`, so such kernels
+   test the model's scheduling.
 3. **The observation is the interface.** Model and RTL are compared only through
    the format in §4.
 
@@ -110,8 +117,9 @@ detail, stop and ask for that detail to be written into this file *first*.
   (`spec/EXECUTION-MODEL.md` §1–§2). `yield` guarantees that before the
   yielding path executes its next instruction, every other thread of its warp
   that can execute — not waiting at a barrier — executes at least one
-  instruction. Warps take turns in order of warp ID, one instruction each; a
-  warp that has executed `wdone` is skipped (`spec/EXECUTION-MODEL.md` §3).
+  instruction. Warps run in any interleaving (`spec/RACES.md` §1). The model
+  executes one interleaving of its own choosing, fixed so that its
+  observation is reproducible (§1, guarantee 1).
 - **Finishing.** Only the whole warp finishes: `wdone` is legal only when the
   active path holds every thread of the warp.
 - **Instructions are atomic.** To any observer outside the warp — another
@@ -128,13 +136,13 @@ detail, stop and ask for that detail to be written into this file *first*.
   resource**: every thread reaches shared memory through the model. There is
   **no memory-mapped I/O**: every mapped address is memory, and no access has a
   side effect beyond reading or writing it.
-- **Memory is sequentially consistent**, in the order in which the warps take
-  turns: a load returns the latest store before it in that order, so no
-  communication between warps needs a fence. What `fence` does is TBD until
-  the rest of the memory model is (`spec/EXECUTION-MODEL.md` §3).
-- **Scratchpad accesses are synchronisation.** How threads are matched to banks
-  is an implementation detail the model does not reproduce, but accesses to the
-  scratchpad are expected to be visible synchronisation in their own right.
+- **No races between warps.** Two accesses from different warps to a
+  common byte, one of them a write, must be ordered by happens-before,
+  whose only edges between warps are DMA handles and signals
+  (`spec/RACES.md` §3). A race is illegal. Within a warp, a load returns
+  the latest store before it in the warp program order, so no
+  communication needs a fence. What `fence` does is TBD until the rest of
+  the memory model is.
 - **Geometry.** A warp has 32 threads. How many warps a machine has is open.
 - **Barriers.** A barrier is a pair of words in memory with a fixed format, and `binit`
   and `bsync` work on it (`spec/BARRIERS.md`). A blocked thread needs no state
@@ -142,7 +150,9 @@ detail, stop and ask for that detail to be written into this file *first*.
 - **Synchronisation.** No A extension and no Zalrsc. Within a warp, custom
   instructions pass data between the threads of the active path; between warps,
   warp-level atomics with A's semantics execute once for the active path, under
-  encodings of their own.
+  encodings of their own. Between warps, a warp waits for another through DMA
+  handles and signals (`spec/RACES.md` §3). There is no barrier over warps in
+  the hardware; a kernel builds one from signals.
 - **Floating point.** RV32F as the RISC-V specification defines it, subnormals
   included, with static rounding only: `frm` is a read-only CSR that reads as
   zero, `fcsr`'s `frm` field reads as zero and writing a nonzero value to it
@@ -161,8 +171,8 @@ detail, stop and ask for that detail to be written into this file *first*.
 - **Specification.** The ratified RISC-V specifications plus Dolunay's
   specification documents in [`spec/`](spec/) — custom instructions, custom
   CSRs, exemptions from the standard, and the execution model.
-  `spec/ISA.md`, `spec/EXECUTION-MODEL.md`, `spec/ATOMICS.md` and
-  `spec/BARRIERS.md` are approved, with TBD sections.
+  `spec/ISA.md`, `spec/EXECUTION-MODEL.md`, `spec/ATOMICS.md`,
+  `spec/BARRIERS.md` and `spec/RACES.md` are approved, with TBD sections.
   A custom instruction or CSR they do not specify is a labelled placeholder in
   the code.
 - **Repository.** The model lives here; the ISA specification is shared with the
@@ -175,8 +185,8 @@ detail, stop and ask for that detail to be written into this file *first*.
 | Warps per machine | How many warps exist; every kernel's indices | defined in one place; no other code assumes its value |
 | Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path; the warp-level atomics' operands and where the old value goes; a compare-and-swap or a warp-level LR/SC; which memory they apply to | What kernels can express | `spec/` |
 | Output descriptor: format, tolerance metric for floats (ULP, absolute, relative), NaN and signed zero | What "same output" means | the kernel corpus |
-| DMA interface: which instructions or CSRs (not MMIO, §2) | Hook surface; whether DMA is a scheduled agent | agent interface |
-| A termination class for a provably stuck run, such as a thread spinning on `j .`: widen `deadlock` or add a class; which cases; per warp or per machine | What guarantee 2 reports for kernels that hang without deadlocking | §1, §4 |
+| DMA: the instructions and their rules (not MMIO, §2), drafted in `spec/MEMORY.md`; until it is approved, the parts of `spec/RACES.md` about transfers rest on that draft | What kernels can move between the memories; which accesses race | `spec/MEMORY.md` |
+| Signals: how many IDs, the width of a count, the encoding of `wait`, and the counts' line in the observation | What kernels can express; what G2 compares | `spec/RACES.md` §6.1 |
 | How the timing CSRs (`cycle`, `time`, `instret`, the HPM counters) work in this variant | What kernels can measure on the machine | `spec/` |
 | What `fence` does | What kernels must do to order memory once the scratchpad and DMA exist | `spec/ISA.md` |
 | The memory map and the initial PC | Where code and data live; where every thread starts | `spec/` |
@@ -253,13 +263,17 @@ not change are its invariants:
 # dolunay-observation v0
 program       <sha256 of the loaded image>
 geometry      <warps>x<threads>
-termination   all-wdone | timeout | deadlock | illegal
+termination   all-wdone | timeout | illegal
 illegal       warp <w> threads=0x<mask> pc=0x<hex>: <rule broken>
+illegal       warp <w> stuck: <what it waits for>
 thread <w>.<t> pc=0x<hex> fflags=0x<hex>
 spad          0x<addr> : <hex bytes ...>
 ```
 
-The `illegal` line appears only with `termination illegal`. `fflags` is
+The `illegal` lines appear only with `termination illegal`. A stuck warp
+has no one instruction to blame, so its line names what it waits for; the
+`thread` lines give each thread's PC. When several warps are stuck at once,
+each has a line, in warp order. `fflags` is
 per-thread state. Barrier state is in memory, so the `spad` lines show it
 (`spec/BARRIERS.md`).
 
@@ -345,12 +359,13 @@ Use these words with these meanings, and do not resurrect retired ones:
 | Term | Meaning |
 |---|---|
 | **thread** | One unit of architectural state: its own PC and registers. |
-| **warp** | A set of threads, and the unit that takes turns with other warps (§2, Scheduling). |
+| **warp** | A set of threads, and the unit whose instructions interleave with other warps' (§2, Scheduling). |
 | **path** | The threads of one warp that are in lockstep. Split where its threads' next PCs differ; combined only by `bsync`. |
 | **leader** | A path's thread with the lowest ID. Not the previous variant's leader selection. |
 | **step** | One instruction of the active path, executed on each of its threads. |
 | **host thread** | An operating-system thread of the process running the model. Never just "thread". |
-| **agent** | Anything that takes turns in the schedule: a warp, whose active path executes, and — if DMA is asynchronous — a transfer. The schedule never runs an individual thread. |
+| **agent** | A warp, whose active path executes. Warps run in any interleaving; a transfer is not an agent: it takes no turns. |
+| **signal** | A count named by an ID, which `sig` adds one to and `wait` waits on until it reaches a target (`spec/RACES.md` §3.1). |
 | **TBD**, **illegal** | The spec's words for a gap, and for something software must not do ([`spec/README.md`](spec/README.md#terminology)). The spec leaves nothing *unspecified* (§1). |
 | **output descriptor** | What a kernel declares as its output, and how each part is compared. |
 | **scratchpad** | The new memory hierarchy's on-core storage; banked, DMA-fed. |

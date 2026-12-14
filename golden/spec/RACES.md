@@ -1,17 +1,16 @@
 # Races between warps
 
-**Status: draft, not approved.** Nothing here is authoritative until the
-maintainer approves it. It proposes changes to approved documents; §7 gives
-their wording. *TBD* and *illegal* have the meanings in
+**Status: approved 2026-12-14.** Sections marked TBD are not written yet.
+*TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
-Today the warps take turns in a fixed order, so a warp that stalls — waiting
-for a transfer ([`MEMORY.md`](MEMORY.md), draft), or on a bank conflict —
-stalls every warp ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5). This
-document lets the warps run in any interleaving instead, and keeps the spec
+If the warps took turns in a fixed order, a warp that stalls — waiting for a
+transfer ([`MEMORY.md`](MEMORY.md), draft), or on a bank conflict — would
+stall every warp. This document lets the warps run in any interleaving
+instead, and keeps the spec
 deterministic by making a **race** between warps illegal, with only
 synchronisation that cannot itself race. §1–§4 are the rules; §5 is analysis;
-§6 lists what is TBD; §7 gives the changes to approved documents.
+§6 lists what is TBD.
 
 ## 1. Warps run in any interleaving
 
@@ -153,6 +152,16 @@ The two parts the induction leans on are exactly the two restrictions: no
 synchronisation whose outcome depends on timing, and no atomic access between
 warps whose returned value depends on order.
 
+**Loads can be evaluated in any memory order.** Every edge of
+happens-before points forward in every interleaving, so happens-before is
+contained in each memory order ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md)
+§3). In a race-free kernel every store that conflicts with a load is
+ordered with it, so the latest store before the load in the memory order is
+the latest store that happens before it, up to exempt atomic accesses,
+whose order does not change the word. The model relies on this: it keeps
+one memory and reads it in its reference run, and the check of §5.2 stops
+it at the first race, before any load whose value this would not fix.
+
 ### 5.2 How the model checks it
 
 The model still executes **one interleaving of its own choosing**, the
@@ -186,6 +195,17 @@ What the model reports is the two accesses: warp, PC and threads of each, and
 the byte. That points at the cause, as the illegal acts of
 [`BARRIERS.md`](BARRIERS.md) §6.3 do.
 
+**Other interleavings, as a sanity check** (maintainer). Besides the
+reference run, the model also runs the kernel in other interleavings and
+compares each with the reference run. By §5.1 they cannot differ: if the
+reference run does not end as `illegal`, every other run must give the same
+observation, bitwise; if it does, every other run must end as `illegal` too,
+though the first illegal act it finds may differ (§5.4). A difference is a
+defect in the model or in this argument, never a property of the kernel. The
+observation is always the reference run's, so it stays reproducible
+(`../CONTRACT.md` §1, guarantee 1). Which interleavings, how many, and how a
+difference is reported are not decided yet.
+
 ### 5.3 Checking that a waited-for transfer is issued
 
 A warp waiting for another warp's handle continues only once that warp
@@ -208,20 +228,19 @@ again from the warps waiting on a warp that executes `wdone`: at most one
 step per warp. So the model reports the stuck warps **when they become
 stuck**, exactly, even while other warps still run.
 
-**A stuck warp ends the run** as `deadlock`, at once, even while other warps
+**A stuck warp ends the run** as `illegal`, at once, even while other warps
 can still execute (maintainer). The run can no longer end as `all-wdone`, so
 continuing would only delay the report and move it away from its cause. The
 same holds for a warp left with only blocked paths
-([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.3), which today is reported
-only once no thread can execute. Whether a warp is stuck is the same in every
-interleaving (§5.1), so the termination class is too; §7 gives the wording
-for `../CONTRACT.md`.
+([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.3). Whether a warp is stuck
+is the same in every interleaving (§5.1), so the termination class is too
+(`../CONTRACT.md` §1, guarantee 2).
 
 A warp waiting on a signal waits for no particular warp: any warp that can
 still run may yet send the `sig`. So it adds no edge to the graph, and the
 model can find it stuck only once no warp can run: when every warp that has
 not executed `wdone` is waiting, for a transfer or a signal, or stuck. Then
-the run ends as `deadlock`, and the report names each waiting warp with its
+the run ends as `illegal`, and the report names each waiting warp with its
 ID and target. If some warp has instead run out of its budget (§5.4), it
 might still have sent the `sig`, so the run ends as `timeout`. Signals thus
 give up the early report that handles give: a warp waiting for a `sig` no one
@@ -242,8 +261,8 @@ its own**; a warp that exhausts it stops, and the others go on, so a warp
 that runs forever cannot hide another warp's illegal act. The run ends as
 `timeout` only once every warp that has not executed `wdone` has stopped. So
 `illegal` — certain — always wins over `timeout` — possible (maintainer).
-Between `illegal` and `deadlock` the model reports whichever it finds first:
-a kernel with either is invalid, and the observation names the warp.
+The model reports the first illegal act it finds, a stuck warp included,
+and the observation names the warp.
 
 ### 5.5 What it gains and what it forecloses
 
@@ -322,134 +341,3 @@ target, and executes `wait s`.
 There are no floating-point atomic operations (maintainer): none is
 order-independent, so §2 could not exempt them, and they would cost the RTL
 a floating-point unit at the scratchpad.
-
-## 7. Changes to approved documents
-
-What each approved document would say if this draft is approved. The
-wording is a proposal like the rest.
-
-### `../CONTRACT.md` §1, guarantee 2
-
-Replace:
-
-> `deadlock`, when no thread can execute, which is exact;
-
-with:
-
-> `deadlock`, as soon as some warp that has not executed `wdone` can never
-> execute again — all its paths blocked, or waiting for a transfer that can
-> never be issued (`spec/RACES.md` §5.3) — which is exact;
-
-Replace:
-
-> `timeout`, when an instruction budget runs out;
-
-with:
-
-> `timeout`, when every warp that has not executed `wdone` has run out of its
-> own instruction budget (`spec/RACES.md` §5.4);
-
-Replace:
-
-> Non-termination in general is undecidable, so `timeout` is a report, not a
-> verdict. The model may report a stronger class (such as a proven livelock)
-> only with a proof from the run.
-
-with:
-
-> Non-termination in general is undecidable, so `timeout` is a report, not a
-> verdict. A warp that provably never ends is illegal (`spec/RACES.md` §6.2).
-> `illegal` wins over `timeout`.
-
-and remove the row "A termination class for a provably stuck run" from §2,
-Open.
-
-### `../CONTRACT.md` §1, Determinism and correctness
-
-Replace:
-
-> Within a warp, the spec fixes which path executes next; between warps, the
-> order in which their instructions take effect (§2, Scheduling). So a
-> program and its initial state determine one execution, and an
-> implementation is **correct** when it performs that execution.
-
-with:
-
-> Within a warp, the spec fixes which path executes next. Between warps it
-> does not fix the order of their instructions, but a race between warps is
-> illegal (`spec/RACES.md`), and every order gives a race-free kernel the same
-> result. So a valid kernel and its initial state determine one result, and an
-> implementation is **correct** when it produces it.
-
-### `../CONTRACT.md` §2, Scheduling
-
-Replace:
-
-> Warps take turns in order of warp ID, one instruction each; a warp that has
-> executed `wdone` is skipped (`spec/EXECUTION-MODEL.md` §3).
-
-with:
-
-> Warps run in any interleaving (`spec/RACES.md` §1). The model executes one
-> interleaving of its own choosing, fixed so that its observation is
-> reproducible (§1, guarantee 1).
-
-### `../CONTRACT.md` §2, Memory is sequentially consistent
-
-Replace the bullet with:
-
-> - **No races between warps.** Two accesses from different warps to a
->   common byte, one of them a write, must be ordered by happens-before,
->   whose only edges between warps are DMA handles (`spec/RACES.md`). A race
->   is illegal. Within a warp, a load returns the latest store before it in
->   the warp program order, so no communication needs a fence. What `fence`
->   does is TBD until the rest of the memory model is.
-
-### `../CONTRACT.md` §2, Scratchpad accesses are synchronisation
-
-Remove the bullet: a plain access is not synchronisation between warps.
-
-### `../CONTRACT.md` §6, Vocabulary
-
-Replace the row of **agent** with:
-
-> | **agent** | A warp, whose active path executes. Warps run in any
-> | interleaving; a transfer is not an agent: it takes no turns. |
-
-### `../EXECUTION-MODEL.md` §3
-
-Replace its first two paragraphs with:
-
-> **The warps run in any interleaving** ([`RACES.md`](RACES.md) §1). Each
-> element of a warp's WPO is atomic to other warps. A warp that has executed
-> `wdone` executes nothing more, and a waiting warp
-> ([`MEMORY.md`](MEMORY.md) §3.3) nothing until its wait ends.
->
-> **Within a warp, memory follows the WPO.** A load returns, for each byte,
-> the value of the latest store to it before the load in the WPO, or the
-> byte's initial value if there is none, so a load sees the latest earlier
-> store of *any* thread of the warp. Between warps, two conflicting accesses
-> must be ordered by happens-before ([`RACES.md`](RACES.md) §3–§4), so no
-> communication between warps needs a fence either. What `fence` does is TBD
-> until the rest of the memory model is.
-
-### `../EXECUTION-MODEL.md` §4.5, Hardware
-
-Replace its last sentence with:
-
-> Warps run in any interleaving ([`RACES.md`](RACES.md)), so a stall of one
-> warp need not stall the others.
-
-### `../ATOMICS.md` §3, Which memory
-
-Add:
-
-> Between warps, two atomic accesses to the same word race unless they are
-> ordered by happens-before, or both apply the same order-independent
-> operation and discard the old value ([`RACES.md`](RACES.md) §2).
-
-### `../ATOMICS.md` §5, item 1
-
-Add at its end:
-
-> None of them is a floating-point operation.

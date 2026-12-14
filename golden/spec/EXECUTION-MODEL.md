@@ -1,8 +1,8 @@
 # Execution model: warp program order, paths, lockstep
 
 **Status: approved 2026-12-05.** Started from the maintainer's proposal of
-2026-11-07; revised 2026-11-16 for the redesign and 2026-12-05 for the order
-of paths and of warps. §1–§3 are the rules; §4 is analysis behind them and §5
+2026-11-07; revised 2026-11-16 for the redesign, 2026-12-05 for the order
+of paths and of warps, and 2026-12-14 for races between warps. §1–§3 are the rules; §4 is analysis behind them and §5
 lists what is TBD. *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -83,17 +83,27 @@ Further rules:
 
 ## 3. Warps and memory
 
-**The warps take turns.** The machine executes one WPO element of each warp, in
-order of warp ID, then starts again from the lowest; a warp that has executed
-`wdone` is skipped. This interleaving of the warps' WPOs is the **memory
-order**: one total order of every instruction the machine executes.
+**The warps run in any interleaving** ([`RACES.md`](RACES.md) §1). Each
+element of a warp's WPO is atomic to other warps. A warp that has executed
+`wdone` executes nothing more, and a warp waiting for a transfer
+([`MEMORY.md`](MEMORY.md) §3.3, draft) or a signal ([`RACES.md`](RACES.md)
+§3.1) nothing until its wait ends.
 
-**Memory is sequentially consistent in the memory order.** A load returns, for
-each byte, the value of the latest store to it before the load in the memory
-order, or the byte's initial value if there is none. So within a warp, a load
-sees the latest earlier store of *any* thread, unless a store from another warp
-intervenes, and no communication between warps needs a fence. What `fence`
-does is TBD until the rest of the memory model (the scratchpad and DMA) is.
+The interleaving that one run takes is its **memory order**: one total
+order of every instruction the run executes, with a transfer's accesses at
+the instruction that issues it ([`MEMORY.md`](MEMORY.md) §5.1, draft). It
+differs between runs. For a race-free kernel, a load also returns, for each
+byte, the latest store to it before the load in the memory order, whichever
+interleaving that is ([`RACES.md`](RACES.md) §5.1). This follows from the
+rules below; it is not a second rule.
+
+**Within a warp, memory follows the WPO.** A load returns, for each byte,
+the value of the latest store to it before the load in the WPO, or the
+byte's initial value if there is none, so a load sees the latest earlier
+store of *any* thread of the warp. Between warps, two conflicting accesses
+must be ordered by happens-before ([`RACES.md`](RACES.md) §3–§4), so no
+communication between warps needs a fence either. What `fence` does is TBD
+until the rest of the memory model is.
 
 Further rules:
 
@@ -142,9 +152,9 @@ illegal.
 
 The model still has to notice it. A warp with no active path that has not
 executed `wdone` holds only blocked paths, and since only the warp's own active
-path can release them, it will never run again. The model reports that as the
-`deadlock` termination (`../CONTRACT.md` §1, guarantee 2, and §4): exact, and
-local to the warp. A typical cause is two paths that should meet calling
+path can release them, it will never run again. The model reports it as a
+stuck warp, which is illegal (`../CONTRACT.md` §1, guarantee 2, and §4):
+exact, and local to the warp. A typical cause is two paths that should meet calling
 `bsync` on different barriers. An illegal `wdone` or an illegal `bsync` is
 detected when it is executed, and the model reports it as the `illegal`
 termination.
@@ -166,10 +176,9 @@ fault never splits a path, and there is no trap state to specify.
   thread, which means a per-warp store queue with forwarding across threads
   rather than a per-thread one. Each instruction is atomic to other warps, so a
   lockstep access that a banked scratchpad serialises over several cycles must
-  keep other warps' conflicting accesses out until it completes. Warps take
-  turns (§3), so an implementation that overlaps them must make every memory
-  effect appear in that order; the simplest is a pipeline in which a stall of
-  any warp stalls every warp.
+  keep other warps' conflicting accesses out until it completes. Warps run
+  in any interleaving ([`RACES.md`](RACES.md)), so a stall of one warp need
+  not stall the others.
 
 ---
 

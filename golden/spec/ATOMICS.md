@@ -1,6 +1,6 @@
 # Warp-level atomic accesses
 
-**Status: approved 2026-12-09.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-09; amended 2026-12-14.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -53,6 +53,10 @@ the WPO, like any instruction.
 
 Any word that a store may write may be the target of an atomic access. Ordinary
 loads and stores may access the same word; nothing marks a word as atomic.
+
+Between warps, two atomic accesses to the same word race unless they are
+ordered by happens-before, or both apply the same order-independent
+operation and discard the old value ([`RACES.md`](RACES.md) §2).
 
 ## 4. Analysis
 
@@ -108,9 +112,11 @@ path, beside `xrole` ([`ISA.md`](ISA.md) §3), would provide it.
 ## 5. TBD
 
 1. **Which operations**, and their encodings: A's AMOs, a compare-and-swap, a
-   warp-level LR/SC (`../CONTRACT.md` §2, Open).
+   warp-level LR/SC (`../CONTRACT.md` §2, Open). None of them is a
+   floating-point operation.
 2. **Widths** other than a word.
-3. **`aq` and `rl`:** memory is sequentially consistent in the memory order, so
+3. **`aq` and `rl`:** memory needs no ordering beyond happens-before
+   ([`RACES.md`](RACES.md) §3), and atomic accesses add no edges to it, so
    they would order nothing; whether the encodings keep them is TBD, with
    `fence` ([`ISA.md`](ISA.md) §2).
 4. **DMA:** whether an atomic access may target memory that a transfer in

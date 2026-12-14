@@ -58,13 +58,16 @@ catch. Do not fix it.
 late is no longer a valid schedule: warps take turns in order of ID
 (`CONTRACT.md` §2, Scheduling). Under the new rules `spmc` ends as `illegal` at
 this store anyway (F8).
+**Updated 2026-12-14:** warps run in any interleaving again
+(`spec/RACES.md`), and the unsynchronised store races with the producer's
+publication; a race is illegal, so `spmc` still ends as `illegal`.
 
 Every thread executes `data_idx = -1;` before calling `producer()` or
 `consumer()`, with no barrier. If a thread executes that store after the producer
 has published an item, it erases the publication: consumers that have not read
 it yet, including that thread, spin on `data_idx < i` forever, and the producer
 spins on `read_cnt` waiting for them. The run never ends, and since the threads
-spin with `yield` it ends as `timeout`, not `deadlock`. The previous variant
+spin with `yield` it ends as `timeout`, not as a stuck warp. The previous variant
 probably never exposed this, because all warps start together; under the new
 spec, a schedule that starts one warp late is valid (`CONTRACT.md` §1).
 

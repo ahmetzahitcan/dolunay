@@ -19,7 +19,7 @@ choices an agent made on the way. When something is not settled, ask (§5).
 |---|---|---|
 | [`AGENTS.md`](AGENTS.md) | these working rules | binding on agents |
 | [`CONTRACT.md`](CONTRACT.md) | what the model is, guarantees, decided vs. open, inputs, observation format | **authoritative** |
-| [`spec/`](spec/) | Dolunay's specification documents: the ISA, the execution model, atomic accesses and barriers, approved with TBD sections | **authoritative** once approved; a draft is not |
+| [`spec/`](spec/) | Dolunay's specification documents: the ISA, the execution model, atomic accesses, barriers and races between warps, approved with TBD sections | **authoritative** once approved; a draft is not |
 | [`README.md`](README.md) | orientation, status, how to build and run, what to do next | informative |
 | [`FINDINGS.md`](FINDINGS.md) | disagreements and defects found outside `golden/`, to be reported | informative; append to it |
 
@@ -166,9 +166,17 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   The previous designs' code is in git history (the Zig one up to the commit
   that replaced it, the Renode-hosted one under the tag `archive/renode`); do
   not restore it.
-- The custom instructions are `yield`, `wdone`, `binit` and `bsync`
-  (`spec/ISA.md` §4); `binit` and `bsync` are specified (`spec/BARRIERS.md`),
-  and not implemented yet.
+- The custom instructions are `yield`, `wdone`, `binit`, `bsync`, `sig` and
+  `wait` (`spec/ISA.md` §4); `binit` and `bsync` are specified
+  (`spec/BARRIERS.md`), `sig` and `wait` too except for their encodings
+  (`spec/RACES.md` §3.1), and none of the four is implemented yet.
+- Warps run in any interleaving (`spec/RACES.md`). `Machine::step_all`'s
+  round robin is the model's own choice of interleaving, which the spec
+  allows (`spec/RACES.md` §5.2). Not implemented yet: detecting races and
+  broken splits between warps (vector clocks, `spec/RACES.md` §5.2);
+  ending the run as `illegal` as soon as one warp is stuck
+  (`CONTRACT.md` §1, guarantee 2); and running other interleavings as a
+  sanity check (`spec/RACES.md` §5.2).
 - How to build is in [`README.md`](README.md#building-and-running). The tests
   check that SoftFloat is linked with its RISC-V specialization and keeps its
   state per host thread, the F semantics, the decoder on hand-encoded words, a

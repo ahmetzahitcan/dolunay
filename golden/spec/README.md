@@ -9,6 +9,7 @@ so.
 | [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) | approved, with TBD sections — warp program order, paths, lockstep, memory axioms |
 | [`ATOMICS.md`](ATOMICS.md) | approved, with TBD sections — warp-level atomic accesses |
 | [`BARRIERS.md`](BARRIERS.md) | approved — `binit` and `bsync` |
+| [`RACES.md`](RACES.md) | approved, with TBD sections — races between warps, happens-before, signals |
 
 The machine is specified by the ratified RISC-V specifications plus the
 documents in this directory. They cover more than the ISA, each with exact
@@ -36,7 +37,7 @@ Every document here uses these words with these meanings only:
 | Term | Meaning |
 |---|---|
 | **TBD** | Not written yet, but will be. A gap in the spec, never a freedom for the implementation. |
-| **illegal** | Software must not do it, and a kernel that does is not valid. The spec promises nothing about what follows unless it says so explicitly. The model reports what it can detect (for example `deadlock`, `../CONTRACT.md` §1). |
+| **illegal** | Software must not do it, and a kernel that does is not valid. The spec promises nothing about what follows unless it says so explicitly. The model reports what it can detect (for example a stuck warp, `../CONTRACT.md` §1). |
 
 Not used: *unspecified* (Dolunay leaves no behaviour to the implementation's
 choice), *implementation-defined* (in C it means one documented choice, which

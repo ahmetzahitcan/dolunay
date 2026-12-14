@@ -104,7 +104,7 @@ completes all of its transfers.
   issues that transfer; the `dma.wait` then completes it as above. A
   transfer that is never issued leaves the warp waiting forever, and if
   every warp that has not executed `wdone` is waiting, the run ends as
-  `deadlock` (`../CONTRACT.md` §1). Waiting for a handle of a warp that has
+  `illegal`: the warps are stuck (`../CONTRACT.md` §1). Waiting for a handle of a warp that has
   executed `wdone` without issuing it is illegal.
 - **Not issued yet, by the waiting warp itself.** Illegal: the warp would wait
   for itself.
@@ -205,14 +205,14 @@ Handles are deterministic because they count, per warp: their value
 depends only on the issuing warp's own program, so the model and an RTL agree
 on every register that holds one. A count over the whole machine would not
 do: it would follow the order in which warps issue, which a machine whose
-warps do not take turns in a fixed order ([`RACES.md`](RACES.md), draft)
+warps do not take turns in a fixed order ([`RACES.md`](RACES.md))
 does not fix.
 
 Because a warp can compute another warp's handles, a wait for a handle not
 issued yet is a **signal** between warps: warp B waiting for warp A's *k*-th
 transfer continues only once A has issued it. A transfer of length zero would
 be a pure signal (§6). Which transfers a wait completes depends only on the
-handle, so this synchronisation cannot race ([`RACES.md`](RACES.md), draft).
+handle, so this synchronisation cannot race ([`RACES.md`](RACES.md)).
 
 In-order completion makes a warp's transfers in flight a contiguous range of
 counts, so the hardware needs two counters per warp, issued and completed:
@@ -301,8 +301,8 @@ Each is a proposal; the alternatives are what the draft rejected.
 | D6 | A block in flight is locked, and accessing it is illegal (§3.4) | DMA as a scheduled agent, copying a fixed amount per turn | The spec stays timeless and DMA takes no turns; software cannot consume a block while it streams in |
 | D7 | Issued once per active path, operands uniform (§3.2) | one transfer per thread | Matches atomics and barriers |
 | D8 | — (no decision) `fence` is left TBD; §5.5 notes it would order nothing | `fence` as a wait for all transfers | Reusing `fence` gives it a meaning RVWMO does not |
-| D9 | A handle is the issuing warp's ID and its count of transfers issued before, broadcast to the active path's `rd`; any warp may wait for any handle; waiting for a finished one does nothing (maintainer: waiting for one transfer, handles global and named by warp; §3.2–§3.3) | a slot number in a hardware queue; a count over the whole machine; handles private to their warp; IDs chosen by the kernel, or transfers raising a kernel-chosen signal (§6 of [`RACES.md`](RACES.md)) — rejected by the maintainer, 2026-12-13 | Counting keeps handles independent of hardware queue depth; naming the warp keeps them deterministic when warps do not take turns in a fixed order |
+| D9 | A handle is the issuing warp's ID and its count of transfers issued before, broadcast to the active path's `rd`; any warp may wait for any handle; waiting for a finished one does nothing (maintainer: waiting for one transfer, handles global and named by warp; §3.2–§3.3) | a slot number in a hardware queue; a count over the whole machine; handles private to their warp; IDs chosen by the kernel, or transfers raising a kernel-chosen signal ([`RACES.md`](RACES.md) §3.1) — rejected by the maintainer, 2026-12-13 | Counting keeps handles independent of hardware queue depth; naming the warp keeps them deterministic when warps do not take turns in a fixed order |
 | D10 | `dma.get` and `dma.put` take funct3 `000` and `001` of custom-1 (`0101011`), R4-type; `dma.wait` takes funct3 `011` of custom-0, I-type (maintainer, §4) | all three on custom-0's free funct3 values; a descriptor in the scratchpad, one operand; the length in an immediate | The opcode alone gives the format; costs a second decoded opcode, and custom-0 keeps three free funct3 values |
 | D11 | Each warp's transfers complete in order: waiting for a handle completes every earlier transfer of the same warp (maintainer, §3.3) | completion in any order, each wait completing only its own transfer; one order over the whole machine | Two counters per warp instead of a set of handles; waiting for everything needs no instruction; waiting for a short transfer behind a long one waits for both |
-| D12 | Waiting for a handle another warp has not issued yet waits until it does; for one the waiting warp has not issued, it is illegal (maintainer, §3.3) | illegal in both cases | Gives a signal between warps that cannot race; costs a waiting state for warps, and a cycle of waits ends the run as `deadlock` |
+| D12 | Waiting for a handle another warp has not issued yet waits until it does; for one the waiting warp has not issued, it is illegal (maintainer, §3.3) | illegal in both cases | Gives a signal between warps that cannot race; costs a waiting state for warps, and a cycle of waits ends the run as `illegal`, the warps stuck |
 | D13 | A run must not end with a transfer in flight (§3.3) | `wdone` with the warp's own transfers in flight illegal | A warp may leave its transfers for another to complete, as a producer does |

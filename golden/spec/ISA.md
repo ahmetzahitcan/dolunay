@@ -1,6 +1,6 @@
 # ISA
 
-**Status: approved 2026-12-05.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-05; amended 2026-12-14.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in [`README.md`](README.md#terminology).
 
 Each thread of Dolunay is a RISC-V hart as the ratified unprivileged ISA
@@ -74,6 +74,8 @@ opcode and funct3 is zero. `binit` and `bsync` are I-type
 | `0x0000400B` | `100` | `yield` | passes control to the front of the queue of paused paths ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §2) |
 | I-type | `001` | `binit imm(rs1)` | makes a barrier at `x[rs1] + imm` ([`BARRIERS.md`](BARRIERS.md) §3) |
 | I-type | `010` | `bsync imm(rs1)` | arrives at that barrier, and blocks or releases ([`BARRIERS.md`](BARRIERS.md) §4) |
+| TBD | TBD | `sig rs1` | adds one to the count of signal `x[rs1]` ([`RACES.md`](RACES.md) §3.1) |
+| TBD | TBD | `wait rs1, rs2` | waits until the count of signal `x[rs1]` reaches `x[rs2]` ([`RACES.md`](RACES.md) §3.1) |
 
 TBD, with their encodings: the instructions that pass data between the
 threads of a path ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §5.1); and the

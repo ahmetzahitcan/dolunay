@@ -1,57 +1,46 @@
-# Handoff: memory, DMA and races between warps
+# Handoff: after approving races between warps
 
-**Status: informative. Written 2026-12-13 at the maintainer's request;
+**Status: informative. Written 2026-12-14 at the maintainer's request;
 delete it once its content has been acted on or moved into its owning file
 ([`AGENTS.md`](AGENTS.md) §0).**
 
 ## Where the work stands
 
-Two specification drafts, **neither approved and neither committed**:
+- [`spec/RACES.md`](spec/RACES.md) is **approved** (2026-12-14), signals
+  included (§3.1). Its changes to `CONTRACT.md`, `ISA.md`,
+  `EXECUTION-MODEL.md` and `ATOMICS.md` are applied.
+- [`spec/MEMORY.md`](spec/MEMORY.md) is still a **draft**. The parts of
+  `RACES.md` about transfers rest on it (`CONTRACT.md` §2, Open, DMA row).
+- No model code has changed. What the code lacks against the approved
+  documents is listed in [`AGENTS.md`](AGENTS.md) §6.
 
-- [`spec/MEMORY.md`](spec/MEMORY.md) — the scratchpad, main memory and DMA.
-  Its §7 lists every decision (D1–D13); rows marked *maintainer* are the
-  maintainer's, the others are proposals still to be reviewed. Open items are
-  its §6.
-- [`spec/RACES.md`](spec/RACES.md) — warps run in any interleaving, and a
-  race between warps is illegal. It also proposes the termination changes.
-  Its §7 gives the exact wording it would put into `CONTRACT.md`,
-  `spec/EXECUTION-MODEL.md` and `spec/ATOMICS.md`; none of those has been
-  changed. Open items are its §6.
+## Settled in the session, not to be re-asked
 
-No approved document and no code has changed in this work.
-
-## What the maintainer decided in the session
-
-Recorded in the drafts, listed here so the next agent knows they are settled
-(within the drafts) and need no re-asking:
-
-- DMA: handles assigned by the hardware (issuing warp's ID + its count), any
-  warp may wait for any handle, each warp's transfers complete in order, a
-  wait for another warp's unissued handle blocks, for one's own is illegal.
-  Kernel-chosen transfer IDs and transfers raising signals were rejected.
-- Encodings: `dma.get`/`dma.put` R4-type on custom-1, funct3 `000`/`001`;
-  `dma.wait` I-type on custom-0, funct3 `011`; as a rule, the opcode alone
-  gives the format (custom-0: I-type or a fixed word; custom-1: R4-type).
-- The whole-machine stall is unacceptable: warps run in any interleaving and
-  races are illegal (`RACES.md`), rather than fixed turns or specified
-  latency.
-- A stuck subset of warps ends the run; `illegal` wins over `timeout`; a
-  warp that provably never ends is illegal; round robin leaves the spec.
-- No floating-point atomics; no barrier over warps.
-- Signals between warps: `sig rs1` / `wait rs1`, IDs chosen by the kernel;
-  may be tied to warps later if race analysis needs it.
+- Signals: a count per ID; `wait` takes a target that the kernel keeps in a
+  register, not a bookmark in the hardware (`RACES.md` §3.1, §5.7).
+- No barrier over warps in the hardware; kernels build one from signals.
+- Only `RACES.md` was approved; `MEMORY.md` stays a draft.
+- "None is left to the implementation's choice" (`CONTRACT.md` §1) means
+  what it says: every interleaving gives a valid kernel the same result.
+- `deadlock` is merged into `illegal`: a stuck warp is an illegal act
+  (`CONTRACT.md` §1, guarantee 2, and §4).
+- "Memory order" is the interleaving one run takes; for a race-free kernel,
+  loads evaluated in it give the same values as happens-before
+  (`EXECUTION-MODEL.md` §3, `RACES.md` §5.1).
+- The model also runs other interleavings as a sanity check
+  (`RACES.md` §5.2).
 
 ## What comes next
 
-1. **Signals.** Drafted in `RACES.md` §3.1, §5 and §6 (2026-12-14): a count
-   per ID, `wait` with a target kept by the kernel. What remains is
-   `RACES.md` §6.1, and §7's wording for `CONTRACT.md` and `ISA.md`.
-2. **Which warps provably never end** (`RACES.md` §6.2): proposed, a control
-   transfer to the instruction itself, such as `j .`.
-3. **The third integer read port** that `dma.get`/`dma.put` need
-   (`MEMORY.md` §6.8): raise with the RTL side.
-4. **Review of the drafts' remaining proposals**, then approval; on approval,
-   show the maintainer the final wording for `CONTRACT.md`, `ISA.md` (custom-1
-   besides custom-0, `MEMORY.md` §4) and the other approved documents before
-   writing it, and align `MEMORY.md` with `RACES.md` (`MEMORY.md` §6.9).
+1. **Sanity runs in other interleavings** (`RACES.md` §5.2): which
+   interleavings, how many, and how a difference is reported. Ask before
+   coding it.
+2. **`RACES.md` §6:** the open items of signals (§6.1) and which warps
+   provably never end (§6.2).
+3. **`MEMORY.md`:** review its remaining proposals (§7, rows not marked
+   *maintainer*), raise the third integer read port with the RTL side (§6.8),
+   align it with `RACES.md` (§6.9), then approve it, with its change to
+   `ISA.md` §4 (custom-1).
+4. **Model code:** signals, race detection, the early report of a stuck
+   warp, the sanity runs (`AGENTS.md` §6), each as a small step discussed first.
 5. **Commit** only with the maintainer's approval, per commit.
