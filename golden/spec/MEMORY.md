@@ -111,8 +111,10 @@ completes all of its transfers.
 - **Reuse.** Issuing a transfer whose handle is that of one still in flight
   is illegal; only a warp whose count has wrapped can do it.
 
-A run must not end with a transfer in flight: a `wdone` that leaves every
-warp finished while a transfer is in flight is illegal.
+A run may end with transfers in flight: each copied its bytes at the
+instruction that issued it (§3.4), so the observation shows them. An
+implementation therefore ends the run only once its transfers have
+finished.
 
 ### 3.4 What a transfer in flight locks
 
@@ -179,7 +181,8 @@ of the bank count serialises it. Because banks change only timing, the bank
 layout can be chosen for the hardware without touching the spec, and the
 model can report conflicts per instruction for G3. Whatever the
 serialisation, the instruction stays atomic to other warps and to DMA
-([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5).
+([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5). Whether the hardware must
+keep other warps' accesses out while it serialises is open (§6, item 10).
 
 ### 5.3 Barriers and atomics
 
@@ -286,6 +289,22 @@ bytes, carved out by software from `xwarpid` and `xthrid`
    read the operands. To be checked with the RTL before the encodings settle.
 9. **Alignment with [`RACES.md`](RACES.md)**, if it is approved: §3.4, §5.1
    and §5.5 still speak of one fixed memory order of the warps.
+10. **Serialising without keeping other warps out.**
+    [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5 says a lockstep access
+    that banks serialise over several cycles must keep other warps'
+    conflicting accesses out until it completes. Under
+    [`RACES.md`](RACES.md) that may be unnecessary. In a kernel that is not
+    illegal, another warp's access that conflicts with the instruction is
+    ordered with it by happens-before (RACES §2–§4). Ordered before it, the
+    access has already executed. Ordered after it, the order runs through a
+    `sig` or a transfer this warp issues after the instruction (RACES §3), so
+    the access cannot start before the instruction completes. Either way it
+    cannot fall between the serialised cycles, and the RTL could let other
+    warps' accesses through freely; an illegal kernel's result does not
+    matter. Not yet checked: exempt atomics (RACES §2), transfers (§3.4), and
+    whether anything else the hardware does relies on the lock. If it does not
+    hold, the RTL keeps other warps out, for example by stalling; D3 stands
+    either way.
 
 ## 7. Decisions this draft makes
 
@@ -293,16 +312,15 @@ Each is a proposal; the alternatives are what the draft rejected.
 
 | # | Decision | Alternatives | What the choice costs or forecloses |
 |---|---|---|---|
-| D1 | Main memory is a separate address space, reached only by DMA (§1) | main memory mapped into the thread address space, with slow loads and stores | Threads cannot touch main memory directly; in exchange, every thread access has scratchpad latency, and main memory never takes part in the warps' memory order |
-| D2 | Code is in its own read-only region at 0 (§1) | code in the scratchpad, loaded by DMA | Code does not compete with data for scratchpad space or banks; a kernel cannot load code at run time |
-| D3 | Banks are not architectural (§2) | a bank layout in the spec, with conflicts illegal or counted | The spec stays simple and the RTL free to choose; kernels cannot rely on conflict-free patterns beyond profiling |
-| D4 | Reading an unwritten scratchpad byte is illegal (§2) | initial contents zero; or loaded from the program image | Catches uninitialised reads, as for registers; costs the observation a way to skip unwritten bytes (§5.6) |
-| D5 | Transfers are asynchronous, completed by `dma.wait` (§3.3) | synchronous: the transfer completes within its instruction | Keeps DMA's point, overlapping copies with computation; synchronous would stall every warp for the whole copy ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5) |
-| D6 | A block in flight is locked, and accessing it is illegal (§3.4) | DMA as a scheduled agent, copying a fixed amount per turn | The spec stays timeless and DMA takes no turns; software cannot consume a block while it streams in |
-| D7 | Issued once per active path, operands uniform (§3.2) | one transfer per thread | Matches atomics and barriers |
+| D1 | Main memory is a separate address space, reached only by DMA (maintainer, §1) | main memory mapped into the thread address space, with slow loads and stores | Threads cannot touch main memory directly; in exchange, every thread access has scratchpad latency, and main memory never takes part in the warps' memory order |
+| D2 | Code is in its own read-only region at 0 (maintainer, §1) | code in the scratchpad, loaded by DMA | Code does not compete with data for scratchpad space or banks; a kernel cannot load code at run time |
+| D3 | Banks are not architectural: conflicts cost only time (maintainer, §2; whether serialising must keep other warps out is §6, item 10) | a bank layout in the spec, with conflicts illegal or counted | The spec stays simple and the RTL free to choose; kernels cannot rely on conflict-free patterns beyond profiling |
+| D4 | Reading an unwritten scratchpad byte is illegal (maintainer, §2) | initial contents zero; or loaded from the program image | Catches uninitialised reads, as for registers; costs the observation a way to skip unwritten bytes (§5.6) |
+| D5 | Transfers are asynchronous, completed by `dma.wait` (maintainer, §3.3) | synchronous: the transfer completes within its instruction | Keeps DMA's point, overlapping copies with computation; synchronous would stall every warp for the whole copy ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5) |
+| D6 | A block in flight is locked, and accessing it is illegal (maintainer, §3.4) | DMA as a scheduled agent, copying a fixed amount per turn | The spec stays timeless and DMA takes no turns; software cannot consume a block while it streams in |
+| D7 | Issued once per active path, operands uniform (maintainer, §3.2) | one transfer per thread | Matches atomics and barriers |
 | D8 | — (no decision) `fence` is left TBD; §5.5 notes it would order nothing | `fence` as a wait for all transfers | Reusing `fence` gives it a meaning RVWMO does not |
 | D9 | A handle is the issuing warp's ID and its count of transfers issued before, broadcast to the active path's `rd`; any warp may wait for any handle; waiting for a finished one does nothing (maintainer: waiting for one transfer, handles global and named by warp; §3.2–§3.3) | a slot number in a hardware queue; a count over the whole machine; handles private to their warp; IDs chosen by the kernel, or transfers raising a kernel-chosen signal ([`RACES.md`](RACES.md) §3.1) — rejected by the maintainer, 2026-12-13 | Counting keeps handles independent of hardware queue depth; naming the warp keeps them deterministic when warps do not take turns in a fixed order |
 | D10 | `dma.get` and `dma.put` take funct3 `000` and `001` of custom-1 (`0101011`), R4-type; `dma.wait` takes funct3 `011` of custom-0, I-type (maintainer, §4) | all three on custom-0's free funct3 values; a descriptor in the scratchpad, one operand; the length in an immediate | The opcode alone gives the format; costs a second decoded opcode, and custom-0 keeps three free funct3 values |
 | D11 | Each warp's transfers complete in order: waiting for a handle completes every earlier transfer of the same warp (maintainer, §3.3) | completion in any order, each wait completing only its own transfer; one order over the whole machine | Two counters per warp instead of a set of handles; waiting for everything needs no instruction; waiting for a short transfer behind a long one waits for both |
 | D12 | Waiting for a handle another warp has not issued yet waits until it does; for one the waiting warp has not issued, it is illegal (maintainer, §3.3) | illegal in both cases | Gives a signal between warps that cannot race; costs a waiting state for warps, and a cycle of waits ends the run as `illegal`, the warps stuck |
-| D13 | A run must not end with a transfer in flight (§3.3) | `wdone` with the warp's own transfers in flight illegal | A warp may leave its transfers for another to complete, as a producer does |
