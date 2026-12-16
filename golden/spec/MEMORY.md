@@ -151,10 +151,10 @@ field in bits 26:25, which is zero. `dma.wait` is I-type, like `binit` and
 | custom-1, `0101011` | `001` | R4 | `dma.put rd, rs1, rs2, rs3` | as `dma.get` |
 | custom-0, `0001011` | `011` | I | `dma.wait rs1` | `x[rs1]` the handle |
 
-This leaves custom-0 three free funct3 values (`101`, `110`, `111`); the rest
-of custom-1 is TBD. [`ISA.md`](ISA.md) §4 says custom instructions use
-custom-0; approving this section changes that sentence to name custom-1 as
-well.
+With `sig` on `101` ([`ISA.md`](ISA.md) §4), this leaves custom-0 two free
+funct3 values (`110`, `111`); the rest of custom-1 is TBD.
+[`ISA.md`](ISA.md) §4 already names custom-1 as the R4-type opcode of the
+transfers; approving this section adds these three rows to its table.
 
 ## 5. Analysis
 
@@ -192,8 +192,8 @@ barrier ends it ([`BARRIERS.md`](BARRIERS.md) §2), and §2 there makes that
 illegal while the barrier waits, or when the warp is not the barrier's. A
 transfer that reads a pair holding a barrier is illegal there too.
 
-§3.4 answers [`ATOMICS.md`](ATOMICS.md) §5.4: an atomic access to a block in
-flight is illegal.
+§3.4 answers [`ATOMICS.md`](ATOMICS.md) §5, item 2: an atomic access to a
+block in flight is illegal.
 
 ### 5.4 Handles: async and await
 
@@ -321,6 +321,6 @@ Each is a proposal; the alternatives are what the draft rejected.
 | D7 | Issued once per active path, operands uniform (maintainer, §3.2) | one transfer per thread | Matches atomics and barriers |
 | D8 | `fence` does nothing (maintainer, §5.5) | `fence` as a wait for all of the warp's transfers; `fence` illegal | Standard code, compiled code included, runs unchanged; a kernel that relies on `fence` to order warps has a race, which the model reports |
 | D9 | A handle is the issuing warp's ID and its count of transfers issued before, broadcast to the active path's `rd`; any warp may wait for any handle; waiting for a finished one does nothing (maintainer: waiting for one transfer, handles global and named by warp; §3.2–§3.3) | a slot number in a hardware queue; a count over the whole machine; handles private to their warp; IDs chosen by the kernel, or transfers raising a kernel-chosen signal ([`RACES.md`](RACES.md) §3.1) — rejected by the maintainer, 2026-12-13 | Counting keeps handles independent of hardware queue depth; naming the warp keeps them deterministic when warps do not take turns in a fixed order |
-| D10 | `dma.get` and `dma.put` take funct3 `000` and `001` of custom-1 (`0101011`), R4-type; `dma.wait` takes funct3 `011` of custom-0, I-type (maintainer, §4) | all three on custom-0's free funct3 values; a descriptor in the scratchpad, one operand; the length in an immediate | The opcode alone gives the format; costs a second decoded opcode, and custom-0 keeps three free funct3 values |
+| D10 | `dma.get` and `dma.put` take funct3 `000` and `001` of custom-1 (`0101011`), R4-type; `dma.wait` takes funct3 `011` of custom-0, I-type (maintainer, §4) | all three on custom-0's free funct3 values; a descriptor in the scratchpad, one operand; the length in an immediate | The opcode alone gives the format; costs a second decoded opcode, and keeps funct3 values of custom-0 free (§4) |
 | D11 | Each warp's transfers complete in order: waiting for a handle completes every earlier transfer of the same warp (maintainer, §3.3) | completion in any order, each wait completing only its own transfer; one order over the whole machine | Two counters per warp instead of a set of handles; waiting for everything needs no instruction; waiting for a short transfer behind a long one waits for both |
 | D12 | Waiting for a handle another warp has not issued yet waits until it does; for one the waiting warp has not issued, it is illegal (maintainer, §3.3) | illegal in both cases | Gives a signal between warps that cannot race; costs a waiting state for warps, and a cycle of waits ends the run as `illegal`, the warps stuck |

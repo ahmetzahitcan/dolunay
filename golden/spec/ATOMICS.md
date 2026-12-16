@@ -1,6 +1,6 @@
 # Warp-level atomic accesses
 
-**Status: approved 2026-12-09; amended 2026-12-14.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-09; amended 2026-12-14 and 2026-12-16.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -36,6 +36,26 @@ none ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §3).
 An atomic access is one access, not one per thread, so the store-conflict rule
 ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §3) does not apply among its
 threads.
+
+### 1.1 Operations
+
+An atomic access applies one of eight operations. Its new value combines
+the old value with the `rs2` operand of **every thread of the active
+path**:
+
+| Operation | New value |
+|---|---|
+| add | the old value plus every operand, modulo 2³² |
+| and, or, xor | the bitwise and, or, xor of the old value and every operand |
+| min, max | the least, greatest of the old value and every operand, as signed integers |
+| minu, maxu | the same, as unsigned integers |
+
+Each is independent of any order among the threads (§1, §4.4). There is no
+swap, compare-and-swap or LR/SC: under [`RACES.md`](RACES.md) only an
+atomic access that discards its old value may go unordered with another
+warp's, and these need the old value. Atomic accesses add no edges to
+happens-before; warps order them with signals ([`RACES.md`](RACES.md) §3.1).
+The encodings are in [`ISA.md`](ISA.md) §4.
 
 ## 2. Atomicity and order
 
@@ -82,7 +102,7 @@ as an atomic access (§2).
 
 ### 4.4 Candidate operations
 
-Not a rule: what the drafting found, for choosing the operations of §5.1.
+Not a rule: what the drafting found, for choosing the operations of §1.1.
 
 An operation of A applied once per thread is well defined over the set of
 threads when applying two threads' operands in either order gives the same
@@ -107,16 +127,10 @@ is needed only by lock-free structures.
 A broadcast old value gives every thread the same number, so a thread claiming
 its own slot (old value plus its rank) needs its rank among the active path's
 threads. A read-only CSR holding the number of lower-ID threads in the active
-path, beside `xrole` ([`ISA.md`](ISA.md) §3), would provide it.
+path, beside `xrole`: `xrank` ([`ISA.md`](ISA.md) §3) provides it.
 
 ## 5. TBD
 
-1. **Which operations**, and their encodings: A's AMOs, a compare-and-swap, a
-   warp-level LR/SC (`../CONTRACT.md` §2, Open). None of them is a
-   floating-point operation.
-2. **Widths** other than a word.
-3. **`aq` and `rl`:** memory needs no ordering beyond happens-before
-   ([`RACES.md`](RACES.md) §3), and atomic accesses add no edges to it, so
-   they would order nothing; whether the encodings keep them is TBD.
-4. **DMA:** whether an atomic access may target memory that a transfer in
+1. **Widths** other than a word.
+2. **DMA:** whether an atomic access may target memory that a transfer in
    flight reads or writes.

@@ -143,7 +143,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     are in, with two threads storing to overlapping bytes illegal. The CSR
     instructions (`Thread::eval_csr`), `yield` and `wdone` are in; barriers
     are `todo!()` until the model has writable memory, and the timing CSRs
-    because the spec leaves them TBD; `fence` does nothing. After a split, the part
+    because the spec leaves them TBD; `fence` does nothing. Signals, the
+    warp-level atomics and `xrank` are not in yet. After a split, the part
     holding the path's leader (its thread with the lowest ID) stays active,
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).

@@ -137,7 +137,7 @@ detail, stop and ask for that detail to be written into this file *first*.
   **no memory-mapped I/O**: every mapped address is memory, and no access has a
   side effect beyond reading or writing it.
 - **No races between warps.** Two accesses from different warps to a
-  common byte, one of them a write, must be ordered by happens-before,
+  common word, one of them a write, must be ordered by happens-before,
   whose only edges between warps are DMA handles and signals
   (`spec/RACES.md` §3). A race is illegal. Within a warp, a load returns
   the latest store before it in the warp program order, so no
@@ -148,8 +148,8 @@ detail, stop and ask for that detail to be written into this file *first*.
   outside memory.
 - **Synchronisation.** No A extension and no Zalrsc. Within a warp, custom
   instructions pass data between the threads of the active path; between warps,
-  warp-level atomics with A's semantics execute once for the active path, under
-  encodings of their own. Between warps, a warp waits for another through DMA
+  warp-level atomics execute once for the active path, under encodings of
+  their own (`spec/ATOMICS.md`). Between warps, a warp waits for another through DMA
   handles and signals (`spec/RACES.md` §3). There is no barrier over warps in
   the hardware; a kernel builds one from signals.
 - **Floating point.** RV32F as the RISC-V specification defines it, subnormals
@@ -182,10 +182,10 @@ detail, stop and ask for that detail to be written into this file *first*.
 | Question | Why it matters | Where it lands |
 |---|---|---|
 | Warps per machine | How many warps exist; every kernel's indices | defined in one place; no other code assumes its value |
-| Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path; the warp-level atomics' operands and where the old value goes; a compare-and-swap or a warp-level LR/SC; which memory they apply to | What kernels can express | `spec/` |
+| Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path | What kernels can express | `spec/` |
 | Output descriptor: format, tolerance metric for floats (ULP, absolute, relative), NaN and signed zero | What "same output" means | the kernel corpus |
 | DMA: the instructions and their rules (not MMIO, §2), drafted in `spec/MEMORY.md`; until it is approved, the parts of `spec/RACES.md` about transfers rest on that draft | What kernels can move between the memories; which accesses race | `spec/MEMORY.md` |
-| Signals: how many IDs, the width of a count, the encoding of `wait`, and the counts' line in the observation | What kernels can express; what G2 compares | `spec/RACES.md` §6.1 |
+| Signals: how many IDs, the width of a count, and the counts' line in the observation | What kernels can express; what G2 compares | `spec/RACES.md` §6.1 |
 | How the timing CSRs (`cycle`, `time`, `instret`, the HPM counters) work in this variant | What kernels can measure on the machine | `spec/` |
 | The memory map and the initial PC | Where code and data live; where every thread starts | `spec/` |
 

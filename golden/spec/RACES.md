@@ -1,6 +1,6 @@
 # Races between warps
 
-**Status: approved 2026-12-14.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-14; amended 2026-12-16.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -33,9 +33,10 @@ instruction: loads, stores, atomic accesses ([`ATOMICS.md`](ATOMICS.md)),
 of a transfer's blocks ([`MEMORY.md`](MEMORY.md) §3). A fetch reads only code,
 which nothing writes, so it conflicts with nothing.
 
-Two accesses **conflict** when they touch a common byte, at least one of them
-writes it, and either they come from different warps, or one of them is a
-transfer's and the other is not that transfer's.
+Two accesses **conflict** when they touch a common **word** (the aligned 4
+bytes holding a byte), at least one of them writes it, and either they come
+from different warps, or one of them is a transfer's and the other is not
+that transfer's.
 
 **One exception:** two atomic accesses do not conflict with each other when
 both apply **the same** operation, that operation is one whose result does
@@ -170,7 +171,7 @@ reproducible (`../CONTRACT.md` §1, guarantee 1). Today it is the round robin
 of `../model/src/machine.rs`; the spec does not name it, and by §5.1 the
 choice changes nothing for a valid kernel. It checks §4 on that
 run with **vector clocks**: a clock per warp and per transfer, and for each
-byte of memory its last write and its reads since, as in FastTrack (Flanagan
+word of memory its last write and its reads since, as in FastTrack (Flanagan
 and Freund, PLDI 2009). An access costs a comparison of epochs in the common
 case; a lockstep instruction of 32 threads costs 32.
 
@@ -192,7 +193,7 @@ is reported as the first race is, by the same argument: the two `sig`s and
 the `wait`. The lag rule (§6.1.1) bounds how many joins the model must keep.
 
 What the model reports is the two accesses: warp, PC and threads of each, and
-the byte. That points at the cause, as the illegal acts of
+the word. That points at the cause, as the illegal acts of
 [`BARRIERS.md`](BARRIERS.md) §6.3 do.
 
 **Other interleavings, as a sanity check** (maintainer). Besides the
@@ -321,13 +322,9 @@ its cost grows with the number of IDs, not of warps.
    1. **How many IDs,** and the width of a count; how far a target may lie
       from its count before a wait becomes ambiguous (proposal: less than
       half the count's range, illegal otherwise).
-   2. **Encodings.** `wait` reads two registers, so it needs an R-type
-      format, which neither custom opcode has ([`MEMORY.md`](MEMORY.md) §4),
-      or the ID and target packed in one register, as a DMA handle packs a
-      warp ID and a count.
-   3. **The observation:** counts are architectural state, which G2 compares
+   2. **The observation:** counts are architectural state, which G2 compares
       bitwise; `../CONTRACT.md` §4 has no line for them.
-   4. **Zero-length transfers as signals** ([`MEMORY.md`](MEMORY.md) §6.6):
+   3. **Zero-length transfers as signals** ([`MEMORY.md`](MEMORY.md) §6.6):
       signals may make them unnecessary.
 2. **Which warps provably never end** (§5.3): at least a control transfer to
    the instruction itself, such as `j .`.

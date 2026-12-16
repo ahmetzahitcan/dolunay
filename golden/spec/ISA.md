@@ -50,6 +50,7 @@ the privileged CSRs, such as `mstatus` or `mhartid`. F is always enabled.
 | `0xCC2` | `xrole` | read-only | 0 on the leader of the active path, 1 on its other threads |
 | `0xCC3` | `xthrcnt` | read-only | threads per warp |
 | `0xCC4` | `xwarpcnt` | read-only | warps per machine |
+| `0xCC5` | `xrank` | read-only | the number of threads of the active path whose ID is lower than this thread's |
 
 IDs count from zero. The custom CSRs use RISC-V's custom read-only range,
 `0xCC0`–`0xCFF` (privileged ISA, "CSR Address Mapping Conventions"). That
@@ -66,11 +67,17 @@ counters) are TBD.
 
 ## 4. Custom instructions
 
-Custom instructions use the custom-0 major opcode, `0001011` (unprivileged
-ISA, "RISC-V base opcode map"), with funct3 selecting the instruction.
+Custom instructions use three major opcodes (unprivileged ISA, "RISC-V base
+opcode map"), with funct3 selecting the instruction and the opcode alone
+giving the format: on custom-0, `0001011`, every instruction is I-type or a
+single fixed word; on custom-1, `0101011`, every one is R4-type, and holds
+the DMA transfers ([`MEMORY.md`](MEMORY.md) §4); on custom-2, `1011011`,
+every one is R-type.
+
 `wdone` and `yield` are the single word given: every field other than the
 opcode and funct3 is zero. `binit` and `bsync` are I-type
-([`BARRIERS.md`](BARRIERS.md) §5). The rest of custom-0 is TBD.
+([`BARRIERS.md`](BARRIERS.md) §5). The rest of custom-0 and custom-2 is TBD.
+The table gives the custom-0 instructions first, then the custom-2 ones.
 
 | Word | funct3 | Instruction | What it does |
 |---|---|---|---|
@@ -78,9 +85,9 @@ opcode and funct3 is zero. `binit` and `bsync` are I-type
 | `0x0000400B` | `100` | `yield` | passes control to the front of the queue of paused paths ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §2) |
 | I-type | `001` | `binit imm(rs1)` | makes a barrier at `x[rs1] + imm` ([`BARRIERS.md`](BARRIERS.md) §3) |
 | I-type | `010` | `bsync imm(rs1)` | arrives at that barrier, and blocks or releases ([`BARRIERS.md`](BARRIERS.md) §4) |
-| TBD | TBD | `sig rs1` | adds one to the count of signal `x[rs1]` ([`RACES.md`](RACES.md) §3.1) |
-| TBD | TBD | `wait rs1, rs2` | waits until the count of signal `x[rs1]` reaches `x[rs2]` ([`RACES.md`](RACES.md) §3.1) |
+| I-type, `rd` and the immediate zero | `101` | `sig rs1` | adds one to the count of signal `x[rs1]` ([`RACES.md`](RACES.md) §3.1) |
+| R-type, custom-2; funct7 = A's funct5 for `<op>` followed by `00`: add `0000000`, xor `0010000`, or `0100000`, and `0110000`, min `1000000`, max `1010000`, minu `1100000`, maxu `1110000`; any other funct7 is illegal | `000` | `wamo.<op> rd, rs2, (rs1)` | the atomic access ([`ATOMICS.md`](ATOMICS.md) §1.1) |
+| R-type, custom-2; funct7 and `rd` zero | `001` | `wait rs1, rs2` | waits until the count of signal `x[rs1]` reaches `x[rs2]` ([`RACES.md`](RACES.md) §3.1) |
 
 TBD, with their encodings: the instructions that pass data between the
-threads of a path ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §5.1); and the
-warp-level atomics ([`ATOMICS.md`](ATOMICS.md)).
+threads of a path ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §5.1).
