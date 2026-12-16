@@ -50,6 +50,25 @@ pub struct Store {
     value: u32,
 }
 
+/// One thread's access to memory in one instruction: the bytes it reads or
+/// writes. A fetch is not an access: it reads only code, which nothing
+/// writes (spec/RACES.md §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Access {
+    pub thread_id: usize,
+    /// The first byte accessed.
+    pub address: u32,
+    /// How many bytes, from `address` on.
+    pub size: u32,
+    pub kind: AccessKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessKind {
+    Load,
+    Store,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddressSpace {
     rom: [u8; ROM_SIZE],

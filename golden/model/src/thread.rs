@@ -1,4 +1,4 @@
-use crate::address_space::{AddressSpace, Region, Store};
+use crate::address_space::{Access, AccessKind, AddressSpace, Region, Store};
 use crate::control_unit::{Csr, Instruction};
 use crate::float;
 use crate::geometry::{THREADS_PER_WARP, WARPS_PER_MACHINE};
@@ -77,8 +77,9 @@ enum RegFile {
     F,
 }
 
+/// Whether a [`LoadStore`] loads into `rd` or stores from `rs2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LoadOrStore {
+enum Direction {
     Load{ rd: u8, file: RegFile },
     Store{ rs2: u8, file: RegFile },
 }
@@ -108,21 +109,38 @@ impl ElementSize {
     }
 }
 
+/// One thread's load or store, decoded and with its address computed: the
+/// bytes it accesses, and the register it loads into or stores from. The
+/// bytes alone, for the race checker, are an [`Access`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemoryAccess {
+pub struct LoadStore {
     addr: u32,
     align: u32,
-    load_or_store: LoadOrStore,
+    direction: Direction,
     element_size: ElementSize,
     sign_extend: Option<bool>,
 }
 
-impl MemoryAccess {
+impl LoadStore {
+    /// The first byte accessed, and how many bytes.
+    pub fn bytes(&self) -> (u32, u32) {
+        (self.addr + self.align, self.element_size.size_in_bytes() as u32)
+    }
+
     /// Returns true if overlaps with `other`.
-    pub fn overlap(&self, other: &MemoryAccess) -> bool {
-        let (self_begin, self_end) = (self.addr + self.align, self.addr + self.align + (self.element_size.size_in_bytes() as u32 - 1));
-        let (other_begin, other_end) = (other.addr + other.align, other.addr + other.align + (other.element_size.size_in_bytes() as u32 - 1));
-        self_begin <= other_end && other_begin <= self_end
+    pub fn overlap(&self, other: &LoadStore) -> bool {
+        let ((self_begin, self_size), (other_begin, other_size)) = (self.bytes(), other.bytes());
+        self_begin < other_begin + other_size && other_begin < self_begin + self_size
+    }
+
+    /// This thread's access, as a [`Step`](crate::warp::Step) lists it.
+    pub fn access(&self, thread_id: usize) -> Access {
+        let (address, size) = self.bytes();
+        let kind = match self.direction {
+            Direction::Load { .. } => AccessKind::Load,
+            Direction::Store { .. } => AccessKind::Store,
+        };
+        Access { thread_id, address, size, kind }
     }
 }
 
@@ -162,23 +180,23 @@ impl Thread {
         self.fregs.read(r).ok_or(Illegal::UnwrittenRegister)
     }
 
-    /// Evaluates the memory access `instruction` makes on this thread: the
+    /// Evaluates the load or store `instruction` makes on this thread: the
     /// bytes it accesses, and the register it loads into or stores from.
     /// Returns an error if the address is not aligned to the access size,
     /// or if the memory region is unmapped.
-    /// 
-    /// Panics: If instruction is not a memory access.
-    pub fn new_mem_access(&self, instruction: Instruction) -> Result<MemoryAccess, Illegal> {
+    ///
+    /// Panics: If instruction is not a load or store.
+    pub fn new_load_store(&self, instruction: Instruction) -> Result<LoadStore, Illegal> {
         use Instruction::*;
         let addr_align = |rs1, imm| self.x(rs1).map(|base: u32| extract_alignment(base.wrapping_add(imm)));
 
         let (addr, align) = match instruction {
             Lb { rs1, imm, .. } | Lbu { rs1, imm, .. } | Sb { rs1, imm, .. }
             | Lh { rs1, imm, ..} | Lhu {rs1, imm, ..} | Sh {rs1, imm, ..}
-            | Lw { rs1, imm, .. } | Sw { rs1, imm, .. } 
+            | Lw { rs1, imm, .. } | Sw { rs1, imm, .. }
             | Flw { rs1, imm, .. } | Fsw { rs1, imm, .. } => addr_align(rs1, imm)?,
 
-            _ => unreachable!("{instruction:?} is not a memory access"),
+            _ => unreachable!("{instruction:?} is not a load or store"),
         };
 
         if Region::of(addr) == Region::Unmapped {
@@ -189,50 +207,50 @@ impl Thread {
             Lb { .. } | Lbu { .. } | Sb { .. } => ElementSize::Byte,
             Lh { .. } | Lhu { .. } | Sh { .. } => ElementSize::Half,
             Lw { .. } | Sw { .. } | Flw { .. } | Fsw { .. } => ElementSize::Word,
-            _ => unreachable!("{instruction:?} is not a memory access"),
+            _ => unreachable!("{instruction:?} is not a load or store"),
         };
 
         if !element_size.is_aligned(align) {
             return Err(Illegal::UnalignedAccess);
         }
 
-        let load_or_store = match instruction {
+        let direction = match instruction {
             Lb { rd, .. } | Lh { rd, .. } | Lw { rd, .. }
-            | Lbu { rd, .. } | Lhu { rd, .. } => LoadOrStore::Load{ rd, file: RegFile::X },
-            Flw { rd, .. } => LoadOrStore::Load{ rd, file: RegFile::F },
+            | Lbu { rd, .. } | Lhu { rd, .. } => Direction::Load{ rd, file: RegFile::X },
+            Flw { rd, .. } => Direction::Load{ rd, file: RegFile::F },
 
-            Sb { rs2, .. } | Sh { rs2, .. } | Sw { rs2, .. } => LoadOrStore::Store{ rs2, file: RegFile::X },
-            Fsw { rs2, .. } => LoadOrStore::Store{ rs2, file: RegFile::F },
+            Sb { rs2, .. } | Sh { rs2, .. } | Sw { rs2, .. } => Direction::Store{ rs2, file: RegFile::X },
+            Fsw { rs2, .. } => Direction::Store{ rs2, file: RegFile::F },
 
-            _ => unreachable!("{instruction:?} is not a memory access"),
+            _ => unreachable!("{instruction:?} is not a load or store"),
         };
 
         let sign_extend = match instruction {
             Lb { .. } | Lh { .. } => Some(true),
             Lbu { .. } | Lhu { .. } => Some(false),
             Lw { .. } | Flw { .. } | Sb { .. } | Sh { .. } | Sw { .. } | Fsw { .. } => None,
-            _ => unreachable!("{instruction:?} is not a memory access"),
+            _ => unreachable!("{instruction:?} is not a load or store"),
         };
 
-        Ok(MemoryAccess {
+        Ok(LoadStore {
             addr,
             align,
-            load_or_store,
+            direction,
             element_size,
             sign_extend,
         })
     }
 
-    /// Evaluates the Effect operation generated by a load in MemoryAccess.
+    /// Evaluates the Effect operation generated by a load in LoadStore.
     /// Returns an error if a byte it reads has no value yet.
     ///
-    /// Panics: If memory access is not a load, or if it is badly formed.
-    pub fn eval_load(&self, memory_access: MemoryAccess, address_space: &AddressSpace) -> Result<Effect, Illegal> {
-        let LoadOrStore::Load { rd, file } = memory_access.load_or_store else { panic!("{memory_access:?} is not a load"); };
-        let size = memory_access.element_size.size_in_bytes() as u32;
-        let value = address_space.load(memory_access.addr + memory_access.align, size)?;
-        let sign_extend = || memory_access.sign_extend.expect("MemoryAccess is badly formed");
-        let value = match memory_access.element_size {
+    /// Panics: If `load_store` is not a load, or if it is badly formed.
+    pub fn eval_load(&self, load_store: LoadStore, address_space: &AddressSpace) -> Result<Effect, Illegal> {
+        let Direction::Load { rd, file } = load_store.direction else { panic!("{load_store:?} is not a load"); };
+        let size = load_store.element_size.size_in_bytes() as u32;
+        let value = address_space.load(load_store.addr + load_store.align, size)?;
+        let sign_extend = || load_store.sign_extend.expect("LoadStore is badly formed");
+        let value = match load_store.element_size {
             ElementSize::Byte if sign_extend() => int_utils::sext8(value as u8),
             ElementSize::Half if sign_extend() => int_utils::sext16(value as u16),
             ElementSize::Byte | ElementSize::Half | ElementSize::Word => value,
@@ -243,20 +261,20 @@ impl Thread {
         })
     }
 
-    /// Evaluates the Store operation generated by a store in MemoryAccess:
+    /// Evaluates the Store operation generated by a store in LoadStore:
     /// the low bytes of rs2 that it writes, and only those, so that stores to
     /// different bytes of one word do not overwrite each other.
     ///
-    /// Panics: If memory access is not a store.
-    pub fn eval_store(&self, memory_access: MemoryAccess, address_space: &AddressSpace) -> Result<Store, Illegal> {
-        let LoadOrStore::Store { rs2, file } = memory_access.load_or_store else { panic!("{memory_access:?} is not a store"); };
+    /// Panics: If `load_store` is not a store.
+    pub fn eval_store(&self, load_store: LoadStore, address_space: &AddressSpace) -> Result<Store, Illegal> {
+        let Direction::Store { rs2, file } = load_store.direction else { panic!("{load_store:?} is not a store"); };
         let value = match file {
             RegFile::X => self.x(rs2)?,
             RegFile::F => self.f(rs2)?,
         };
         address_space.eval_store(
-            memory_access.addr + memory_access.align,
-            memory_access.element_size.size_in_bytes() as u32,
+            load_store.addr + load_store.align,
+            load_store.element_size.size_in_bytes() as u32,
             value,
         )
     }
@@ -628,7 +646,7 @@ mod tests {
         assert_eq!(t.eval_other(0, FmvXW { rd: 1, rs1: 2, rm: 0b000 }), Err(Illegal::UnwrittenRegister));
         assert_eq!(t.eval_branch(Beq { rs1: 0, rs2: 2, imm: 8 }), Err(Illegal::UnwrittenRegister));
         assert_eq!(t.eval_jalr(Jalr { rd: 1, rs1: 2, imm: 0 }), Err(Illegal::UnwrittenRegister));
-        assert_eq!(t.new_mem_access(Lw { rd: 1, rs1: 2, imm: 0 }), Err(Illegal::UnwrittenRegister));
+        assert_eq!(t.new_load_store(Lw { rd: 1, rs1: 2, imm: 0 }), Err(Illegal::UnwrittenRegister));
 
         // x0 always counts as written, and a write makes a register readable.
         step(&mut t, 0, Addi { rd: 2, rs1: 0, imm: 7 }).unwrap();

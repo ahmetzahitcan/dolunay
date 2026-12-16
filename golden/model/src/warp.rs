@@ -1,9 +1,9 @@
-use crate::address_space::{AddressSpace, Store};
+use crate::address_space::{Access, AddressSpace, Store};
 use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::Illegal;
 use crate::path::{Path, Split};
-use crate::thread::{CsrContext, Effect, MemoryAccess, Thread};
+use crate::thread::{CsrContext, Effect, LoadStore, Thread};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warp {
@@ -165,6 +165,10 @@ pub struct Step {
     pc: u32,
     /// The effects on each thread of the active path, by thread ID.
     effects: Vec<(usize, Vec<Effect>)>,
+    /// Every access the instruction makes to memory, each thread's in the
+    /// order of the path's threads. The race checker reads them
+    /// (spec/RACES.md §2).
+    accesses: Vec<Access>,
     /// The stores of the instruction, none overlapping another.
     stores: Vec<Store>,
     /// Where the threads of the active path go next.
@@ -184,6 +188,13 @@ enum Control {
     Yield,
     /// The warp finishes.
     Finish,
+}
+
+impl Step {
+    /// Every access the instruction makes to memory (spec/RACES.md §2).
+    pub fn accesses(&self) -> &[Access] {
+        &self.accesses
+    }
 }
 
 // Execution methods
@@ -207,6 +218,7 @@ impl Warp {
         let instruction = control_unit::decode(address_space.fetch(pc)?).ok_or(Illegal::IllegalInstruction)?;
 
         let mut effects = Vec::with_capacity(path.size());
+        let mut accesses = Vec::new();
         let mut stores = Vec::new();
         let mut control = None;
 
@@ -251,26 +263,28 @@ impl Warp {
 
             Lw { .. } | Flw { .. } | Lb { .. } | Lh { .. } | Lbu { .. } | Lhu { .. } => {
                 for t in path.threads() {
-                    let access = t.new_mem_access(instruction)?;
-                    effects.push((t.thread_id, vec![t.eval_load(access, address_space)?]));
+                    let load = t.new_load_store(instruction)?;
+                    accesses.push(load.access(t.thread_id));
+                    effects.push((t.thread_id, vec![t.eval_load(load, address_space)?]));
                 }
                 uniform(fall_through)
             },
 
             Sw { .. } | Fsw { .. } | Sb { .. } | Sh { .. } => {
-                // Every thread's access, and the conflicts between them, are
+                // Every thread's store, and the conflicts between them, are
                 // checked before any store is evaluated against the address
                 // space.
-                let mut accesses: Vec<(&Thread, MemoryAccess)> = Vec::with_capacity(path.size());
+                let mut thread_stores: Vec<(&Thread, LoadStore)> = Vec::with_capacity(path.size());
                 for t in path.threads() {
-                    let access = t.new_mem_access(instruction)?;
-                    if accesses.iter().any(|(_, a)| a.overlap(&access)) {
+                    let store = t.new_load_store(instruction)?;
+                    if thread_stores.iter().any(|(_, s)| s.overlap(&store)) {
                         return Err(Illegal::StoreConflict);
                     }
-                    accesses.push((t, access));
+                    thread_stores.push((t, store));
                 }
-                for (t, access) in accesses {
-                    stores.push(t.eval_store(access, address_space)?);
+                for (t, store) in thread_stores {
+                    accesses.push(store.access(t.thread_id));
+                    stores.push(t.eval_store(store, address_space)?);
                 }
                 uniform(fall_through)
             },
@@ -309,13 +323,13 @@ impl Warp {
         // The part holding the leader continues (spec/EXECUTION-MODEL.md §2).
         let active_pc = next.pc_of(path.leader_id());
 
-        Ok(Step { pc, effects, stores, split: next, active_pc, control })
+        Ok(Step { pc, effects, accesses, stores, split: next, active_pc, control })
     }
 
     /// Applies `step`, which [`Warp::eval`] must have computed from this warp
     /// and `address_space` as they are now: nothing may step in between.
     pub fn commit(&mut self, step: Step, address_space: &mut AddressSpace) {
-        let Step { pc, effects, stores, split: next, active_pc, control } = step;
+        let Step { pc, effects, stores, split: next, active_pc, control, .. } = step;
         let mut path = self.active_path.take().unwrap();
         debug_assert_eq!(path.pc(), pc, "a step commits only to the state it was computed from");
 
@@ -543,6 +557,38 @@ mod tests {
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(6), Some(3 * tid as u32), "thread {tid}");
         }
+    }
+
+    #[test]
+    fn a_step_lists_each_threads_access() {
+        use crate::address_space::AccessKind::{Load, Store};
+        // sh x6, 0(x5); lbu x6, 0(x5): each thread its own halfword, then the
+        // first byte of it.
+        let mut addrs = rom_with_data(&[SH_X6_0_X5, LBU_X6_0_X5]);
+        let mut warp = Warp::new(0);
+        let addr = |tid: usize| SCRATCHPAD_BASE + 2 * tid as u32;
+        for t in warp.threads_mut() {
+            t.xregs.write(5, addr(t.thread_id));
+            t.xregs.write(6, t.thread_id as u32);
+        }
+        let expected = |size, kind| -> Vec<Access> {
+            (0..THREADS_PER_WARP).map(|thread_id| Access { thread_id, address: addr(thread_id), size, kind }).collect()
+        };
+
+        let step = warp.eval(&addrs).unwrap();
+        assert_eq!(step.accesses(), expected(2, Store));
+        warp.commit(step, &mut addrs);
+        let step = warp.eval(&addrs).unwrap();
+        assert_eq!(step.accesses(), expected(1, Load));
+    }
+
+    #[test]
+    fn an_instruction_that_touches_no_memory_lists_no_access() {
+        // The fetch is not an access (spec/RACES.md §2).
+        const ADDI_X6_X0_1: u32 = 0x00100313; // addi x6, x0, 1
+        assert_eq!(control_unit::decode(ADDI_X6_X0_1), Some(Instruction::Addi { rd: 6, rs1: 0, imm: 1 }));
+        let addrs = rom_of(&[ADDI_X6_X0_1]);
+        assert_eq!(Warp::new(0).eval(&addrs).unwrap().accesses(), []);
     }
 
     #[test]

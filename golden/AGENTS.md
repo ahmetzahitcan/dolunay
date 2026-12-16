@@ -136,8 +136,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     that is illegal; a path, the threads that execute in lockstep at one PC; and a warp,
     which steps its active path one instruction at a time. Branches and `jalr`
     split the active path by next PC; the others wait as paused paths. A step
-    is `Warp::eval`, which computes a `Step` (every thread's `Effect`s, the
-    stores, and the next PCs) without changing anything, then `Warp::commit`,
+    is `Warp::eval`, which computes a `Step` (every thread's `Effect`s, its
+    accesses to memory, the stores, and the next PCs) without changing anything, then `Warp::commit`,
     which applies it; so an illegal instruction changes nothing
     (`CONTRACT.md` §1, guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
     are in, with two threads storing to overlapping bytes illegal. The CSR
