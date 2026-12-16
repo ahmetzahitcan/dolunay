@@ -167,10 +167,11 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   The previous designs' code is in git history (the Zig one up to the commit
   that replaced it, the Renode-hosted one under the tag `archive/renode`); do
   not restore it.
-- The custom instructions are `yield`, `wdone`, `binit`, `bsync`, `sig` and
-  `wait` (`spec/ISA.md` §4); `binit` and `bsync` are specified
-  (`spec/BARRIERS.md`), `sig` and `wait` too except for their encodings
-  (`spec/RACES.md` §3.1), and none of the four is implemented yet.
+- The custom instructions are `yield`, `wdone`, `binit`, `bsync`, `sig`,
+  `wait` and the `wamo.<op>` atomics (`spec/ISA.md` §4), all specified
+  (`spec/BARRIERS.md`, `spec/RACES.md` §3.1, `spec/ATOMICS.md` §1.1); only
+  `yield` and `wdone` are implemented. The DMA instructions are drafted in
+  `spec/MEMORY.md` §4.
 - Warps run in any interleaving (`spec/RACES.md`). `Machine::step_all`'s
   round robin is the model's own choice of interleaving, which the spec
   allows (`spec/RACES.md` §5.2). Not implemented yet: detecting races and

@@ -11,8 +11,9 @@ delete it once its content has been acted on or moved into its owning file
   `EXECUTION-MODEL.md` and `ATOMICS.md` are applied.
 - [`spec/MEMORY.md`](spec/MEMORY.md) is still a **draft**. The parts of
   `RACES.md` about transfers rest on it (`CONTRACT.md` §2, Open, DMA row).
-- No model code has changed. What the code lacks against the approved
-  documents is listed in [`AGENTS.md`](AGENTS.md) §6.
+- The model's only change since is that `fence` does nothing. What the code
+  lacks against the approved documents is listed in
+  [`AGENTS.md`](AGENTS.md) §6.
 
 ## Settled in the session, not to be re-asked
 
@@ -42,6 +43,27 @@ delete it once its content has been acted on or moved into its owning file
    warps out (§6.10, to analyse with the maintainer); raise the third
    integer read port with the RTL side (§6.8), align it with `RACES.md`
    (§6.9), then approve it, with its change to `ISA.md` §4 (the DMA rows).
-4. **Model code:** signals, race detection, the early report of a stuck
-   warp, the sanity runs (`AGENTS.md` §6), each as a small step discussed first.
+4. **Model code**, in this order (maintainer, 2026-12-16), each a small
+   tested step:
+   1. **Writable scratchpad**, unwritten bytes illegal; its base and size
+      are temporary numbers until the maintainer decides them.
+   2. **`Step` lists its accesses** (address, size, read or write, kind) and
+      sync events; a refactor, no change in behaviour.
+   3. **Atomics, `xrank`**, and the decoder entries of the custom-2
+      instructions and `sig`.
+   4. **Barriers** (`binit`, `bsync`).
+   5. **`run`, a `Schedule` trait, budgets and termination**, returning an
+      `Outcome`; round robin is the reference run.
+   6. **Signals:** `sig`, `wait`, a third result of `eval` for a warp that
+      waits, and stuck warps found when they become stuck.
+   7. **Race checker**, an observer outside the machine's state: `check`
+      between `eval` and `commit`, `record` after; plain accesses first,
+      then atomics, barriers and signals with the split rule.
+   8. **DMA**, once `MEMORY.md` is approved.
+   9. **Observation** (`CONTRACT.md` §4) and a binary that prints it.
+   10. **Sanity runs** in other interleavings (item 1 first).
+
+   The shape: `Machine` holds the warps, a `Shared` part (memory, signals,
+   DMA), the race checker and the budgets; `run(schedule)` returns an
+   `Outcome`.
 5. **Commit** only with the maintainer's approval, per commit.
