@@ -61,6 +61,9 @@ pub struct CsrContext {
     /// The leader of the active path: its thread with the lowest ID
     /// (spec/EXECUTION-MODEL.md §1).
     pub leader_id: usize,
+    /// How many threads of the active path have a lower ID than this one:
+    /// what `xrank` reads (spec/ISA.md §3).
+    pub rank: usize,
 }
 
 /// How a CSR instruction combines its operand with the CSR's old value.
@@ -140,7 +143,7 @@ impl LoadStore {
             Direction::Load { .. } => AccessKind::Load,
             Direction::Store { .. } => AccessKind::Store,
         };
-        Access { thread_id, address, size, kind }
+        Access { thread_ids: vec![thread_id], address, size, kind }
     }
 }
 
@@ -427,6 +430,9 @@ impl Thread {
             | Sb { .. } | Sh { .. } | Sw { .. } | Fsw { .. }
             | Csrrw { .. } | Csrrs { .. } | Csrrc { .. } | Csrrwi { .. } | Csrrsi { .. } | Csrrci { .. }
             | Binit { .. } | Bsync { .. } | Yield
+            | WamoAdd { .. } | WamoAnd { .. } | WamoOr { .. } | WamoXor { .. }
+            | WamoMin { .. } | WamoMax { .. } | WamoMinu { .. } | WamoMaxu { .. }
+            | Sig { .. } | Wait { .. }
             | Wdone => unreachable!("{instruction:?} is not valid for eval_other"),
         };
 
@@ -491,6 +497,7 @@ impl Thread {
             Csr::XROLE => u32::from(self.thread_id != context.leader_id),
             Csr::XTHRCNT => THREADS_PER_WARP as u32,
             Csr::XWARPCNT => WARPS_PER_MACHINE as u32,
+            Csr::XRANK => context.rank as u32,
             csr if csr.is_timing() => todo!("timing CSRs: TBD (spec/ISA.md §3)"),
             _ => return Err(Illegal::NoSuchCsr),
         })
@@ -507,7 +514,7 @@ fn write_csr(csr: Csr, value: u32) -> Result<Effect, Illegal> {
         // A nonzero frm field is illegal; bits 31:8 ignore writes.
         Csr::FCSR if (value >> 5) & 0b111 != 0 => Err(Illegal::NonzeroFrm),
         Csr::FCSR => Ok(fflags),
-        Csr::FRM | Csr::XWARPID | Csr::XTHRID | Csr::XROLE | Csr::XTHRCNT | Csr::XWARPCNT => {
+        Csr::FRM | Csr::XWARPID | Csr::XTHRID | Csr::XROLE | Csr::XTHRCNT | Csr::XWARPCNT | Csr::XRANK => {
             Err(Illegal::ReadOnlyCsr)
         }
         csr if csr.is_timing() => todo!("timing CSRs: TBD (spec/ISA.md §3)"),
@@ -525,8 +532,8 @@ mod tests {
     use crate::control_unit::Instruction::*;
     use crate::softfloat;
 
-    /// Warp 3, in a path led by thread 0.
-    const CONTEXT: CsrContext = CsrContext { warp_id: 3, leader_id: 0 };
+    /// Warp 3, in a path led by thread 0, with one thread below this one.
+    const CONTEXT: CsrContext = CsrContext { warp_id: 3, leader_id: 0, rank: 1 };
 
     /// `csrwi fflags, 0`, which writes `fflags` without reading it.
     const ZERO_FFLAGS: Instruction = Csrrwi { rd: 0, uimm: 0, csr: Csr::FFLAGS };
@@ -747,13 +754,14 @@ mod tests {
         assert_eq!(read(&mut t, Csr::XWARPID, CONTEXT), 3);
         assert_eq!(read(&mut t, Csr::XTHRID, CONTEXT), 2);
         assert_eq!(read(&mut t, Csr::XROLE, CONTEXT), 1);
-        assert_eq!(read(&mut t, Csr::XROLE, CsrContext { warp_id: 3, leader_id: 2 }), 0);
+        assert_eq!(read(&mut t, Csr::XROLE, CsrContext { warp_id: 3, leader_id: 2, rank: 0 }), 0);
         assert_eq!(read(&mut t, Csr::XTHRCNT, CONTEXT), THREADS_PER_WARP as u32);
         assert_eq!(read(&mut t, Csr::XWARPCNT, CONTEXT), WARPS_PER_MACHINE as u32);
+        assert_eq!(read(&mut t, Csr::XRANK, CONTEXT), 1);
 
         // rs1 != x0 writes, even a zero value.
         t.xregs.write(5, 0);
-        for id in [Csr::XWARPID, Csr::XTHRID, Csr::XROLE, Csr::XTHRCNT, Csr::XWARPCNT] {
+        for id in [Csr::XWARPID, Csr::XTHRID, Csr::XROLE, Csr::XTHRCNT, Csr::XWARPCNT, Csr::XRANK] {
             assert_eq!(t.eval_csr(Csrrs { rd: 1, rs1: 5, csr: id }, CONTEXT), Err(Illegal::ReadOnlyCsr), "{id:?}");
             assert_eq!(t.eval_csr(Csrrwi { rd: 0, uimm: 0, csr: id }, CONTEXT), Err(Illegal::ReadOnlyCsr), "{id:?}");
         }
@@ -763,7 +771,7 @@ mod tests {
     fn a_csr_the_isa_does_not_list_is_illegal() {
         let t = test_thread();
         const MHARTID: Csr = Csr(0xF14); // RISC-V privileged ISA; Dolunay has none
-        for c in [MHARTID, Csr(0x004), Csr(0xCC5)] {
+        for c in [MHARTID, Csr(0x004), Csr(0xCC6)] {
             assert_eq!(t.eval_csr(Csrrs { rd: 1, rs1: 0, csr: c }, CONTEXT), Err(Illegal::NoSuchCsr), "{c:?}");
             assert_eq!(t.eval_csr(Csrrw { rd: 0, rs1: 0, csr: c }, CONTEXT), Err(Illegal::NoSuchCsr), "{c:?}");
         }

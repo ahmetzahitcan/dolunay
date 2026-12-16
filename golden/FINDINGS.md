@@ -171,3 +171,17 @@ it matches every SYSTEM word that no other row claims, and writes zero to `rd`
   read as zero and `fflags` cannot be written;
 - funct3 = 000 and 100, which are not CSR instructions (`ecall`, `ebreak`, and
   a reserved funct3), decode as `CSR_OTHER` instead of being rejected.
+
+## F10 — The CSV has no rows for the atomics, `sig`, `wait` and `xrank`
+
+Found 2026-12-16. Checked: `control_unit/control_unit.csv` has no row on
+custom-2 (`10110` in its opcode column) and none on custom-0 with funct3 =
+101 (its custom-0 rows are `BINIT`, `BSYNC_0`, `YIELD` and `WDONE`, lines 62-92),
+and no row names `0xCC5`; against `spec/ISA.md` §3-§4.
+
+`spec/ISA.md` §4 specifies `wamo.add`, `wamo.and`, `wamo.or`, `wamo.xor`,
+`wamo.min`, `wamo.max`, `wamo.minu` and `wamo.maxu` (custom-2, funct3 = 000),
+`wait` (custom-2, funct3 = 001) and `sig` (custom-0, funct3 = 101), and §3
+the read-only CSR `xrank` (`0xCC5`). The model decodes them from the spec, as
+`CONTRACT.md` §3 ranks it above the CSV; the RTL's decoder has no rows for
+them.

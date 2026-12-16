@@ -3,8 +3,8 @@
 //!
 //! Started from control_unit/generate.py's output for control_unit.csv; now
 //! maintained by hand. Custom instructions are encoded as golden/spec/ISA.md §4
-//! gives them; `binit` and `bsync` are the previous variant's encodings, which
-//! are placeholders until the spec specifies them (golden/CONTRACT.md §3).
+//! gives them. The CSV has no rows for the atomics, `sig` and `wait`
+//! (FINDINGS.md F10).
 //!
 //! Register operands and `rm` are 5- and 3-bit fields held in a `u8`; only
 //! `decode` builds them, from the bits of the word.
@@ -51,6 +51,7 @@ impl Csr {
     pub const XROLE: Csr = Csr(0xCC2);
     pub const XTHRCNT: Csr = Csr(0xCC3);
     pub const XWARPCNT: Csr = Csr(0xCC4);
+    pub const XRANK: Csr = Csr(0xCC5);
 
     /// Whether this is one of Zicntr's or Zihpm's counters, `cycle` to
     /// `hpmcounter31h` (RISC-V unprivileged ISA, "Zicntr" / "Zihpm").
@@ -150,6 +151,21 @@ pub enum Instruction {
 
     // golden/spec/ISA.md §4
     Yield,
+
+    // Warp-level atomics: custom-2, R-type (golden/spec/ISA.md §4,
+    // golden/spec/ATOMICS.md §1.1)
+    WamoAdd { rd: u8, rs1: u8, rs2: u8 },
+    WamoAnd { rd: u8, rs1: u8, rs2: u8 },
+    WamoOr { rd: u8, rs1: u8, rs2: u8 },
+    WamoXor { rd: u8, rs1: u8, rs2: u8 },
+    WamoMin { rd: u8, rs1: u8, rs2: u8 },
+    WamoMax { rd: u8, rs1: u8, rs2: u8 },
+    WamoMinu { rd: u8, rs1: u8, rs2: u8 },
+    WamoMaxu { rd: u8, rs1: u8, rs2: u8 },
+
+    // Signals (golden/spec/ISA.md §4, golden/spec/RACES.md §3.1)
+    Sig { rs1: u8 },
+    Wait { rs1: u8, rs2: u8 },
 
     // CSR operations (RISC-V unprivileged ISA, "Zicsr")
     Csrrw { rd: u8, rs1: u8, csr: Csr },
@@ -295,6 +311,30 @@ pub fn decode(w: u32) -> Option<Instruction> {
     }
     if w & 0xfe00607f == 0x28000053 {
         return Some(FminmaxS { rd: reg(w, 7), rs1: reg(w, 15), rs2: reg(w, 20), rm: funct3(w) });
+    }
+    // custom-0, funct3 = 101, rd and the immediate zero (golden/spec/ISA.md §4).
+    if w & 0xfff07fff == 0x0000500b {
+        return Some(Sig { rs1: reg(w, 15) });
+    }
+    // custom-2 (1011011), R-type: funct3 = 000 with funct7 = A's funct5 for the
+    // operation followed by 00; funct3 = 001 with funct7 and rd zero
+    // (golden/spec/ISA.md §4).
+    if w & 0xfe007fff == 0x0000105b {
+        return Some(Wait { rs1: reg(w, 15), rs2: reg(w, 20) });
+    }
+    if w & 0x0000707f == 0x0000005b {
+        let (rd, rs1, rs2) = (reg(w, 7), reg(w, 15), reg(w, 20));
+        return match w >> 25 {
+            0b0000000 => Some(WamoAdd { rd, rs1, rs2 }),
+            0b0010000 => Some(WamoXor { rd, rs1, rs2 }),
+            0b0100000 => Some(WamoOr { rd, rs1, rs2 }),
+            0b0110000 => Some(WamoAnd { rd, rs1, rs2 }),
+            0b1000000 => Some(WamoMin { rd, rs1, rs2 }),
+            0b1010000 => Some(WamoMax { rd, rs1, rs2 }),
+            0b1100000 => Some(WamoMinu { rd, rs1, rs2 }),
+            0b1110000 => Some(WamoMaxu { rd, rs1, rs2 }),
+            _ => None,
+        };
     }
     if w & 0x00007fff == 0x0000100b {
         return Some(Binit { rs1: reg(w, 15), imm: imm_i(w) });
@@ -493,6 +533,37 @@ mod tests {
         assert_eq!(decode(0x0000400B), Some(Yield));
         assert_eq!(decode(0x0000008B), None); // wdone with rd = 1
         assert_eq!(decode(0x0010400B), None); // yield with imm = 1
+    }
+
+    #[test]
+    fn warp_level_atomics_are_custom_2_r_type() {
+        // golden/spec/ISA.md §4: funct3 = 000, funct7 = A's funct5 then 00;
+        // here rd = x1, rs1 = x2, rs2 = x3.
+        assert_eq!(decode(0x003100DB), Some(WamoAdd { rd: 1, rs1: 2, rs2: 3 }));
+        assert_eq!(decode(0x203100DB), Some(WamoXor { rd: 1, rs1: 2, rs2: 3 }));
+        assert_eq!(decode(0x403100DB), Some(WamoOr { rd: 1, rs1: 2, rs2: 3 }));
+        assert_eq!(decode(0x603100DB), Some(WamoAnd { rd: 1, rs1: 2, rs2: 3 }));
+        assert_eq!(decode(0x803100DB), Some(WamoMin { rd: 1, rs1: 2, rs2: 3 }));
+        assert_eq!(decode(0xA03100DB), Some(WamoMax { rd: 1, rs1: 2, rs2: 3 }));
+        assert_eq!(decode(0xC03100DB), Some(WamoMinu { rd: 1, rs1: 2, rs2: 3 }));
+        assert_eq!(decode(0xE03100DB), Some(WamoMaxu { rd: 1, rs1: 2, rs2: 3 }));
+        // Bits 26:25, where A has aq and rl, must be zero; so must funct7's
+        // other values.
+        assert_eq!(decode(0x023100DB), None);
+        assert_eq!(decode(0x043100DB), None);
+        assert_eq!(decode(0x103100DB), None);
+    }
+
+    #[test]
+    fn sig_and_wait_take_no_rd_and_no_immediate() {
+        // golden/spec/ISA.md §4: sig on custom-0, funct3 = 101; wait on
+        // custom-2, funct3 = 001.
+        assert_eq!(decode(0x0001500B), Some(Sig { rs1: 2 }));
+        assert_eq!(decode(0x0001508B), None); // rd = 1
+        assert_eq!(decode(0x0011500B), None); // imm = 1
+        assert_eq!(decode(0x0031105B), Some(Wait { rs1: 2, rs2: 3 }));
+        assert_eq!(decode(0x003110DB), None); // rd = 1
+        assert_eq!(decode(0x0231105B), None); // funct7 = 0000001
     }
 
     #[test]

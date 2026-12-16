@@ -8,3 +8,6 @@ build/
 
 # Cargo's build directory, next to model/Cargo.toml.
 model/target/
+
+# Emacs lock files, made while a buffer has unsaved changes.
+.#*

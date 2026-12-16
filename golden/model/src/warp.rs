@@ -1,4 +1,4 @@
-use crate::address_space::{Access, AddressSpace, Store};
+use crate::address_space::{Access, AccessKind, AddressSpace, AtomicOp, Region, Store};
 use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::Illegal;
@@ -289,8 +289,9 @@ impl Warp {
                 uniform(fall_through)
             },
             Csrrw { .. } | Csrrs { .. } | Csrrc { .. } | Csrrwi { .. } | Csrrsi { .. } | Csrrci { .. } => {
-                let context = CsrContext { warp_id: self.warp_id, leader_id: path.leader_id() };
                 for t in path.threads() {
+                    let rank = path.threads().filter(|u| u.thread_id < t.thread_id).count();
+                    let context = CsrContext { warp_id: self.warp_id, leader_id: path.leader_id(), rank };
                     effects.push((t.thread_id, t.eval_csr(instruction, context)?));
                 }
                 uniform(fall_through)
@@ -308,7 +309,57 @@ impl Warp {
                 control = Some(Control::Finish);
                 uniform(fall_through)
             },
-            Binit { .. } | Bsync { .. } => todo!("barriers (spec/BARRIERS.md): need writable memory"),
+            WamoAdd { rd, rs1, rs2 } | WamoAnd { rd, rs1, rs2 } | WamoOr { rd, rs1, rs2 }
+            | WamoXor { rd, rs1, rs2 } | WamoMin { rd, rs1, rs2 } | WamoMax { rd, rs1, rs2 }
+            | WamoMinu { rd, rs1, rs2 } | WamoMaxu { rd, rs1, rs2 } => {
+                let op = match instruction {
+                    WamoAdd { .. } => AtomicOp::Add,
+                    WamoAnd { .. } => AtomicOp::And,
+                    WamoOr { .. } => AtomicOp::Or,
+                    WamoXor { .. } => AtomicOp::Xor,
+                    WamoMin { .. } => AtomicOp::Min,
+                    WamoMax { .. } => AtomicOp::Max,
+                    WamoMinu { .. } => AtomicOp::Minu,
+                    WamoMaxu { .. } => AtomicOp::Maxu,
+                    _ => unreachable!(),
+                };
+                // One access for the whole active path (spec/ATOMICS.md §1).
+                let mut operands = Vec::with_capacity(path.size());
+                let address = path.leader().x(rs1)?;
+                for t in path.threads() {
+                    if t.x(rs1)? != address {
+                        return Err(Illegal::NonUniformOperand);
+                    }
+                    operands.push(t.x(rs2)?);
+                }
+                if !address.is_multiple_of(4) {
+                    return Err(Illegal::UnalignedAccess);
+                }
+                // Only memory a store may write may be its target
+                // (spec/ATOMICS.md §1, §3).
+                match Region::of(address) {
+                    Region::Scratchpad => {},
+                    Region::Rom => return Err(Illegal::StoreToRom),
+                    Region::Unmapped => return Err(Illegal::UnmappedAddress),
+                }
+                let old = address_space.load(address, 4)?;
+                let new = operands.into_iter().fold(old, |value, operand| op.apply(value, operand));
+                stores.push(address_space.eval_store(address, 4, new)?);
+                for t in path.threads() {
+                    effects.push((t.thread_id, vec![Effect::WriteX { rd, value: old }]));
+                }
+                let mut thread_ids: Vec<usize> = path.threads().map(|t| t.thread_id).collect();
+                thread_ids.sort();
+                accesses.push(Access {
+                    thread_ids,
+                    address,
+                    size: 4,
+                    kind: AccessKind::Atomic { op, discards_old: rd == 0 },
+                });
+                uniform(fall_through)
+            },
+            Sig { .. } | Wait { .. } => todo!("signals (spec/RACES.md §3.1): not written yet"),
+            Binit { .. } | Bsync { .. } => todo!("barriers (spec/BARRIERS.md): not written yet"),
 
             // Every other instruction is executed by each thread of the active
             // path on its own state.
@@ -420,11 +471,6 @@ mod tests {
     fn data_word(tid: usize) -> u32 {
         0xA000_0000 | tid as u32
     }
-
-    /// The address thread t uses in the older store tests: a debug slot,
-    /// from before the scratchpad existed; that test goes with the debug
-    /// unit.
-    const DEBUG_BASE: u32 = 0xFFFF_FF00;
 
     #[test]
     fn load_store_words_decode_as_written() {
@@ -572,7 +618,7 @@ mod tests {
             t.xregs.write(6, t.thread_id as u32);
         }
         let expected = |size, kind| -> Vec<Access> {
-            (0..THREADS_PER_WARP).map(|thread_id| Access { thread_id, address: addr(thread_id), size, kind }).collect()
+            (0..THREADS_PER_WARP).map(|tid| Access { thread_ids: vec![tid], address: addr(tid), size, kind }).collect()
         };
 
         let step = warp.eval(&addrs).unwrap();
@@ -613,10 +659,121 @@ mod tests {
         assert_eq!(warp.step(&mut addrs), Err(Illegal::FetchFromScratchpad));
     }
 
+    // Warp-level atomics, custom-2 (spec/ISA.md §4), checked against the
+    // decoder in `wamo_words_decode_as_written`.
+    const WAMOADD_X7_X6_X5: u32 = 0x006283DB; // wamo.add x7, x6, (x5)
+    const WAMOMIN_X7_X6_X5: u32 = 0x806283DB; // wamo.min x7, x6, (x5)
+    const WAMOMINU_X7_X6_X5: u32 = 0xC06283DB; // wamo.minu x7, x6, (x5)
+    const WAMOADD_X0_X6_X5: u32 = 0x0062805B; // wamo.add x0, x6, (x5)
+    const WAMOADD_X7_X8_X5: u32 = 0x008283DB; // wamo.add x7, x8, (x5)
+
+    #[test]
+    fn wamo_words_decode_as_written() {
+        use control_unit::decode;
+        use Instruction::{WamoAdd, WamoMin, WamoMinu};
+        assert_eq!(decode(WAMOADD_X7_X6_X5), Some(WamoAdd { rd: 7, rs1: 5, rs2: 6 }));
+        assert_eq!(decode(WAMOMIN_X7_X6_X5), Some(WamoMin { rd: 7, rs1: 5, rs2: 6 }));
+        assert_eq!(decode(WAMOMINU_X7_X6_X5), Some(WamoMinu { rd: 7, rs1: 5, rs2: 6 }));
+        assert_eq!(decode(WAMOADD_X0_X6_X5), Some(WamoAdd { rd: 0, rs1: 5, rs2: 6 }));
+        assert_eq!(decode(WAMOADD_X7_X8_X5), Some(WamoAdd { rd: 7, rs1: 5, rs2: 8 }));
+    }
+
+    /// Runs `instruction` once on a warp whose threads all hold the scratchpad
+    /// word's address in x5 and `operand(t)` in x6, the word holding `old`.
+    /// Returns the step's accesses, the warp, and the word after.
+    fn run_wamo(instruction: u32, old: u32, operand: impl Fn(usize) -> u32) -> (Vec<Access>, Warp, u32) {
+        let mut addrs = rom_of(&[instruction]);
+        let store = addrs.eval_store(SCRATCHPAD_BASE, 4, old).unwrap();
+        addrs.commit_store(store);
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, SCRATCHPAD_BASE);
+            t.xregs.write(6, operand(t.thread_id));
+        }
+        let step = warp.eval(&addrs).unwrap();
+        let accesses = step.accesses().to_vec();
+        warp.commit(step, &mut addrs);
+        (accesses, warp, addrs.load(SCRATCHPAD_BASE, 4).unwrap())
+    }
+
+    #[test]
+    fn wamo_combines_every_threads_operand_and_gives_each_the_old_value() {
+        // spec/ATOMICS.md §1: one access for the path; rd of every thread
+        // gets the old value.
+        let (accesses, warp, new) = run_wamo(WAMOADD_X7_X6_X5, 100, |tid| tid as u32 + 1);
+        let n = THREADS_PER_WARP as u32;
+        assert_eq!(new, 100 + n * (n + 1) / 2);
+        for tid in 0..THREADS_PER_WARP {
+            assert_eq!(warp.thread(tid).xregs.read(7), Some(100), "thread {tid}");
+        }
+        assert_eq!(accesses, [Access {
+            thread_ids: (0..THREADS_PER_WARP).collect(),
+            address: SCRATCHPAD_BASE,
+            size: 4,
+            kind: AccessKind::Atomic { op: AtomicOp::Add, discards_old: false },
+        }]);
+    }
+
+    #[test]
+    fn wamo_min_compares_signed_and_minu_unsigned() {
+        // Operands -1, 0, 1, ... : the signed minimum is -1, the unsigned 0.
+        let operand = |tid: usize| (tid as u32).wrapping_sub(1);
+        assert_eq!(run_wamo(WAMOMIN_X7_X6_X5, 5, operand).2, u32::MAX);
+        assert_eq!(run_wamo(WAMOMINU_X7_X6_X5, 5, operand).2, 0);
+    }
+
+    #[test]
+    fn wamo_with_rd_x0_discards_the_old_value() {
+        let (accesses, warp, new) = run_wamo(WAMOADD_X0_X6_X5, 1, |_| 1);
+        assert_eq!(new, 1 + THREADS_PER_WARP as u32);
+        assert_eq!(warp.thread(0).xregs.read(7), None);
+        assert_eq!(accesses[0].kind, AccessKind::Atomic { op: AtomicOp::Add, discards_old: true });
+    }
+
+    #[test]
+    fn wamo_on_different_addresses_changes_nothing() {
+        let addr = |tid| SCRATCHPAD_BASE + 4 * (tid == LAST) as u32;
+        assert_illegal_and_unchanged(WAMOADD_X7_X6_X5, addr, Illegal::NonUniformOperand);
+    }
+
+    #[test]
+    fn wamo_where_a_store_could_not_go_changes_nothing() {
+        // spec/ATOMICS.md §1: misaligned, read-only or unmapped; and the old
+        // word must have been written (spec/MEMORY.md §2).
+        assert_illegal_and_unchanged(WAMOADD_X7_X6_X5, |_| SCRATCHPAD_BASE + 2, Illegal::UnalignedAccess);
+        assert_illegal_and_unchanged(WAMOADD_X7_X6_X5, |_| DATA, Illegal::StoreToRom);
+        assert_illegal_and_unchanged(WAMOADD_X7_X6_X5, |_| ROM_SIZE as u32, Illegal::UnmappedAddress);
+        assert_illegal_and_unchanged(WAMOADD_X7_X6_X5, |_| SCRATCHPAD_BASE, Illegal::UnwrittenMemory);
+        assert_illegal_and_unchanged(WAMOADD_X7_X8_X5, |_| SCRATCHPAD_BASE, Illegal::UnwrittenRegister);
+    }
+
+    #[test]
+    fn xrank_counts_the_lower_threads_of_the_active_path() {
+        // spec/ISA.md §3. Odd threads branch away; the even ones, led by
+        // thread 0, read xrank: thread 2k has k even threads below it.
+        const CSRR_X8_XRANK: u32 = 0xCC502473; // csrrs x8, xrank, x0
+        assert_eq!(
+            control_unit::decode(CSRR_X8_XRANK),
+            Some(Instruction::Csrrs { rd: 8, rs1: 0, csr: control_unit::Csr::XRANK })
+        );
+        let mut addrs = rom_of(&[BNE_X5_X0_12, CSRR_X8_XRANK]);
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, t.thread_id as u32 % 2);
+        }
+        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs).unwrap();
+
+        for tid in 0..THREADS_PER_WARP {
+            let expected = if tid % 2 == 0 { Some(tid as u32 / 2) } else { None };
+            assert_eq!(warp.thread(tid).xregs.read(8), expected, "thread {tid}");
+        }
+    }
+
     #[test]
     fn a_store_conflict_changes_nothing() {
         // The last thread stores to thread 0's address. Their values differ.
-        let addr = |tid| DEBUG_BASE + 4 * if tid == LAST { 0 } else { tid as u32 };
+        let addr = |tid| SCRATCHPAD_BASE + 4 * if tid == LAST { 0 } else { tid as u32 };
         assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::StoreConflict);
     }
 
@@ -626,7 +783,7 @@ mod tests {
         let mut addrs = rom_with_data(&[SW_X6_0_X5]);
         let mut warp = Warp::new(0);
         for t in warp.threads_mut() {
-            t.xregs.write(5, DEBUG_BASE);
+            t.xregs.write(5, SCRATCHPAD_BASE);
             t.xregs.write(6, 7);
         }
         let before = warp.clone();
@@ -639,36 +796,37 @@ mod tests {
 
     #[test]
     fn a_sw_to_rom_changes_nothing() {
-        let addr = |tid| if tid == LAST { DATA } else { DEBUG_BASE + 4 * tid as u32 };
+        let addr = |tid| if tid == LAST { DATA } else { SCRATCHPAD_BASE + 4 * tid as u32 };
         assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::StoreToRom);
     }
 
     #[test]
     fn an_unaligned_sw_changes_nothing() {
-        let addr = |tid| DEBUG_BASE + 4 * tid as u32 + 2 * (tid == LAST) as u32;
+        let addr = |tid| SCRATCHPAD_BASE + 4 * tid as u32 + 2 * (tid == LAST) as u32;
         assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::UnalignedAccess);
     }
 
     #[test]
     fn an_unmapped_sw_changes_nothing() {
-        let addr = |tid| if tid == LAST { ROM_SIZE as u32 } else { DEBUG_BASE + 4 * tid as u32 };
+        let addr = |tid| if tid == LAST { ROM_SIZE as u32 } else { SCRATCHPAD_BASE + 4 * tid as u32 };
         assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::UnmappedAddress);
     }
 
     #[test]
     fn a_sw_to_distinct_addresses_steps_the_path() {
         let mut addrs = rom_with_data(&[SW_X6_0_X5]);
-        let addrs_before = addrs.clone();
         let mut warp = Warp::new(0);
         for t in warp.threads_mut() {
-            t.xregs.write(5, DEBUG_BASE + 4 * t.thread_id as u32);
+            t.xregs.write(5, SCRATCHPAD_BASE + 4 * t.thread_id as u32);
             t.xregs.write(6, t.thread_id as u32);
         }
         warp.step(&mut addrs).unwrap();
 
         assert_eq!(warp.all_paths().count(), 1);
         assert_eq!(warp.active_path().pc(), 4);
-        assert_eq!(addrs, addrs_before);
+        for tid in 0..THREADS_PER_WARP as u32 {
+            assert_eq!(addrs.load(SCRATCHPAD_BASE + 4 * tid, 4), Ok(tid), "thread {tid}");
+        }
     }
 
     #[test]
@@ -679,7 +837,7 @@ mod tests {
             let mut addrs = rom_of(&[instruction]);
             let mut warp = Warp::new(0);
             for t in warp.threads_mut() {
-                t.xregs.write(5, DEBUG_BASE + size * t.thread_id as u32);
+                t.xregs.write(5, SCRATCHPAD_BASE + size * t.thread_id as u32);
                 t.xregs.write(6, t.thread_id as u32);
             }
             warp.step(&mut addrs).unwrap();
@@ -687,7 +845,7 @@ mod tests {
             assert_eq!(warp.active_path().pc(), 4);
 
             if THREADS_PER_WARP > 1 {
-                let addr = |tid| DEBUG_BASE + size * if tid == LAST { 0 } else { tid as u32 };
+                let addr = |tid| SCRATCHPAD_BASE + size * if tid == LAST { 0 } else { tid as u32 };
                 assert_illegal_and_unchanged(instruction, addr, Illegal::StoreConflict);
             }
         }
@@ -695,9 +853,9 @@ mod tests {
 
     #[test]
     fn illegal_subword_stores_change_nothing() {
-        let rom = |tid| if tid == LAST { DATA } else { DEBUG_BASE + tid as u32 };
+        let rom = |tid| if tid == LAST { DATA } else { SCRATCHPAD_BASE + tid as u32 };
         assert_illegal_and_unchanged(SB_X6_0_X5, rom, Illegal::StoreToRom);
-        let unaligned = |tid| DEBUG_BASE + 2 * tid as u32 + (tid == LAST) as u32;
+        let unaligned = |tid| SCRATCHPAD_BASE + 2 * tid as u32 + (tid == LAST) as u32;
         assert_illegal_and_unchanged(SH_X6_0_X5, unaligned, Illegal::UnalignedAccess);
     }
 
@@ -714,7 +872,7 @@ mod tests {
             let mut stepped = Warp::new(0);
             for t in stepped.threads_mut() {
                 let tid = t.thread_id as u32;
-                t.xregs.write(5, if program == [SW_X6_0_X5] { DEBUG_BASE + 4 * tid } else { DATA + 4 * tid });
+                t.xregs.write(5, if program == [SW_X6_0_X5] { SCRATCHPAD_BASE + 4 * tid } else { DATA + 4 * tid });
                 t.xregs.write(6, tid);
             }
             let mut committed = stepped.clone();
@@ -793,7 +951,7 @@ mod tests {
             let addrs_before = addrs.clone();
             let mut warp = Warp::new(0);
             for t in warp.threads_mut() {
-                t.xregs.write(5, DEBUG_BASE + 4 * t.thread_id as u32);
+                t.xregs.write(5, SCRATCHPAD_BASE + 4 * t.thread_id as u32);
                 if t.thread_id != LAST {
                     t.xregs.write(7, DATA);
                 }
@@ -1079,12 +1237,12 @@ mod tests {
         }
         assert_eq!(addrs, addrs_before);
 
-        assert_illegal_and_unchanged(FSW_F6_0_X5, |_| DEBUG_BASE, Illegal::StoreConflict);
+        assert_illegal_and_unchanged(FSW_F6_0_X5, |_| SCRATCHPAD_BASE, Illegal::StoreConflict);
 
         let mut addrs = rom_of(&[FSW_F6_0_X5]);
         let mut warp = Warp::new(0);
         for t in warp.threads_mut() {
-            t.xregs.write(5, DEBUG_BASE + 4 * t.thread_id as u32);
+            t.xregs.write(5, SCRATCHPAD_BASE + 4 * t.thread_id as u32);
             t.fregs.write(6, 0x3F80_0000);
         }
         warp.step(&mut addrs).unwrap();

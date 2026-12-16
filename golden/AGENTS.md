@@ -143,8 +143,10 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     are in, with two threads storing to overlapping bytes illegal. The CSR
     instructions (`Thread::eval_csr`), `yield` and `wdone` are in; barriers
     are `todo!()`, not written yet, and the timing CSRs
-    because the spec leaves them TBD; `fence` does nothing. Signals, the
-    warp-level atomics and `xrank` are not in yet. After a split, the part
+    because the spec leaves them TBD; `fence` does nothing. The warp-level
+    atomics (`wamo.<op>`) and `xrank` are in: an atomic is one access for the
+    active path, listing every thread's ID. `sig` and `wait` are decoded, and
+    `todo!()` until signals are written. After a split, the part
     holding the path's leader (its thread with the lowest ID) stays active,
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).
@@ -152,10 +154,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     loaded; the scratchpad, at a placeholder base and size
     (`SCRATCHPAD_BASE`, `SCRATCHPAD_SIZE`), loaded and stored, each byte
     unwritten until a store writes it, reading an unwritten byte and
-    fetching from it illegal (`spec/MEMORY.md` §1–§2); and a debug region that
-    prints its accesses. The debug region is temporary and not part of the
-    spec; while it exists it contradicts `CONTRACT.md` §2 ("no access has a
-    side effect beyond reading or writing it").
+    fetching from it illegal (`spec/MEMORY.md` §1–§2). Every other address
+    is unmapped.
   - `src/machine.rs`: a `Machine` owns the warps and the address space, and
     gives every warp one turn in order of ID (`step_all`), skipping a warp
     that has executed `wdone`, and passing the address space into
@@ -173,8 +173,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   not restore it.
 - The custom instructions are `yield`, `wdone`, `binit`, `bsync`, `sig`,
   `wait` and the `wamo.<op>` atomics (`spec/ISA.md` §4), all specified
-  (`spec/BARRIERS.md`, `spec/RACES.md` §3.1, `spec/ATOMICS.md` §1.1); only
-  `yield` and `wdone` are implemented. The DMA instructions are drafted in
+  (`spec/BARRIERS.md`, `spec/RACES.md` §3.1, `spec/ATOMICS.md` §1.1); `yield`,
+  `wdone` and the atomics are implemented. The CSV has no rows for the
+  atomics, `sig` or `wait` (`FINDINGS.md` F10). The DMA instructions are drafted in
   `spec/MEMORY.md` §4.
 - Warps run in any interleaving (`spec/RACES.md`). `Machine::step_all`'s
   round robin is the model's own choice of interleaving, which the spec

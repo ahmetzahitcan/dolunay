@@ -17,6 +17,10 @@ pub enum Illegal {
     StoreToRom,
     /// A fetch from the scratchpad (spec/MEMORY.md §1).
     FetchFromScratchpad,
+    /// An instruction that executes once for the active path, given operands
+    /// that differ between its threads where they must be the same
+    /// (spec/ATOMICS.md §1).
+    NonUniformOperand,
     /// A read of a scratchpad byte that nothing has written
     /// (spec/MEMORY.md §2, "Initial contents").
     UnwrittenMemory,

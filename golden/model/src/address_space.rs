@@ -9,19 +9,11 @@ pub const ROM_SIZE: usize = 4096; // 4 KiB
 pub const SCRATCHPAD_BASE: u32 = 0x1000_0000;
 pub const SCRATCHPAD_SIZE: usize = 256 * 1024; // 256 KiB
 
-fn debug_slot(address: u32) -> u8 {
-    assert!((0xFFFF_FF00..0xFFFF_FFFF).contains(&address));
-    ((address & 0xFC) >> 2) as u8
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Region {
     Rom,
     Scratchpad,
     Unmapped,
-
-    /// A debug unit that will be removed. Not part of the spec!
-    Debug,
 }
 
 impl Region {
@@ -30,8 +22,6 @@ impl Region {
             Self::Rom
         } else if (SCRATCHPAD_BASE..SCRATCHPAD_BASE + SCRATCHPAD_SIZE as u32).contains(&address) {
             Self::Scratchpad
-        } else if (0xFFFF_FF00..0xFFFF_FFFF).contains(&address) {
-            Self::Debug
         } else {
             Self::Unmapped
         }
@@ -50,12 +40,15 @@ pub struct Store {
     value: u32,
 }
 
-/// One thread's access to memory in one instruction: the bytes it reads or
-/// writes. A fetch is not an access: it reads only code, which nothing
-/// writes (spec/RACES.md §2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One access to memory in one instruction: the bytes it reads or writes, and
+/// the threads that make it. A load or store is one access per thread; an
+/// atomic access is one for the whole active path (spec/ATOMICS.md §1). A
+/// fetch is not an access: it reads only code, which nothing writes
+/// (spec/RACES.md §2).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
-    pub thread_id: usize,
+    /// The threads making the access, in increasing order of ID.
+    pub thread_ids: Vec<usize>,
     /// The first byte accessed.
     pub address: u32,
     /// How many bytes, from `address` on.
@@ -67,6 +60,41 @@ pub struct Access {
 pub enum AccessKind {
     Load,
     Store,
+    /// Reads a word and writes it back (spec/ATOMICS.md §1). Two of them that
+    /// apply the same operation and both discard the old value do not
+    /// conflict (spec/RACES.md §2).
+    Atomic { op: AtomicOp, discards_old: bool },
+}
+
+/// The operations of an atomic access (spec/ATOMICS.md §1.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomicOp {
+    Add,
+    And,
+    Or,
+    Xor,
+    Min,
+    Max,
+    Minu,
+    Maxu,
+}
+
+impl AtomicOp {
+    /// `value` combined with one more operand. Every operation is
+    /// independent of the order of its operands, so folding a path's
+    /// operands in any order gives the same word (spec/ATOMICS.md §1.1).
+    pub fn apply(self, value: u32, operand: u32) -> u32 {
+        match self {
+            AtomicOp::Add => value.wrapping_add(operand),
+            AtomicOp::And => value & operand,
+            AtomicOp::Or => value | operand,
+            AtomicOp::Xor => value ^ operand,
+            AtomicOp::Min => (value as i32).min(operand as i32) as u32,
+            AtomicOp::Max => (value as i32).max(operand as i32) as u32,
+            AtomicOp::Minu => value.min(operand),
+            AtomicOp::Maxu => value.max(operand),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,11 +145,6 @@ impl AddressSpace {
                 let bytes: Option<Vec<u8>> = self.scratchpad[offset..offset + size].iter().copied().collect();
                 bytes.map(|b| little_endian(b.into_iter())).ok_or(Illegal::UnwrittenMemory)
             },
-            Region::Debug => {
-                let slot = debug_slot(address);
-                println!("Load from debug slot {slot}, returning 0");
-                Ok(0)
-            },
             Region::Unmapped => Err(Illegal::UnmappedAddress),
         }
     }
@@ -136,7 +159,7 @@ impl AddressSpace {
         let region = Region::of(address);
         match region {
             Region::Rom => Err(Illegal::StoreToRom),
-            Region::Scratchpad | Region::Debug => Ok(Store { region, address, size, value }),
+            Region::Scratchpad => Ok(Store { region, address, size, value }),
             Region::Unmapped => Err(Illegal::UnmappedAddress),
         }
     }
@@ -144,21 +167,11 @@ impl AddressSpace {
     pub fn commit_store(&mut self, store: Store) {
         debug_assert_eq!(store.region, Region::of(store.address));
 
+        // Only the scratchpad can be written: eval_store refuses the rest.
         let Store { address, size, value, .. } = store;
-        match store.region {
-            Region::Scratchpad => {
-                let offset = (address - SCRATCHPAD_BASE) as usize;
-                for (i, b) in value.to_le_bytes().into_iter().take(size as usize).enumerate() {
-                    self.scratchpad[offset + i] = Some(b);
-                }
-            },
-            Region::Debug => {
-                let slot = debug_slot(address);
-                let offset = address & 3;
-                println!("Store 0x{value:X} ({size} bytes at offset {offset}) into debug slot {slot}");
-            },
-
-            _ => unreachable!()
+        let offset = (address - SCRATCHPAD_BASE) as usize;
+        for (i, b) in value.to_le_bytes().into_iter().take(size as usize).enumerate() {
+            self.scratchpad[offset + i] = Some(b);
         }
     }
 }
@@ -178,6 +191,21 @@ mod tests {
         assert_eq!(address_space.load(0x0000_0002, 2), Ok(0x0403));
         assert_eq!(address_space.load(0x0000_1000, 4), Err(Illegal::UnmappedAddress));
         assert_eq!(address_space.load(0x0001_0000, 4), Err(Illegal::UnmappedAddress));
+    }
+
+    #[test]
+    fn atomic_operations_combine_two_words() {
+        // spec/ATOMICS.md §1.1: add wraps; min and max compare signed, minu
+        // and maxu unsigned.
+        const NEG: u32 = -2i32 as u32;
+        assert_eq!(AtomicOp::Add.apply(u32::MAX, 2), 1);
+        assert_eq!(AtomicOp::And.apply(0b1100, 0b1010), 0b1000);
+        assert_eq!(AtomicOp::Or.apply(0b1100, 0b1010), 0b1110);
+        assert_eq!(AtomicOp::Xor.apply(0b1100, 0b1010), 0b0110);
+        assert_eq!(AtomicOp::Min.apply(NEG, 1), NEG);
+        assert_eq!(AtomicOp::Max.apply(NEG, 1), 1);
+        assert_eq!(AtomicOp::Minu.apply(NEG, 1), 1);
+        assert_eq!(AtomicOp::Maxu.apply(NEG, 1), NEG);
     }
 
     #[test]
@@ -238,6 +266,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "Unaligned access reached address space!")]
     fn unaligned_store_panics() {
-        AddressSpace::new([0; ROM_SIZE]).eval_store(0xFFFF_FF01, 4, 0).ok();
+        AddressSpace::new([0; ROM_SIZE]).eval_store(SCRATCHPAD_BASE + 1, 4, 0).ok();
     }
 }
