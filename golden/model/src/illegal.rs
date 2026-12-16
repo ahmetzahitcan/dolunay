@@ -38,6 +38,30 @@ pub enum Illegal {
     /// `wdone` from a path that does not hold every thread of its warp
     /// (spec/EXECUTION-MODEL.md §2, "Finishing").
     PartialWdone,
+    /// A read of a pair that holds a barrier other than by `bsync`
+    /// (spec/BARRIERS.md §2).
+    BarrierRead,
+    /// A write to a pair whose barrier is waiting, `binit` included
+    /// (spec/BARRIERS.md §2).
+    WriteToWaitingBarrier,
+    /// A write to a pair that holds another warp's barrier that is not
+    /// spent (spec/BARRIERS.md §2), or a `bsync` on another warp's barrier
+    /// (§4, step 1).
+    BarrierOfAnotherWarp,
+    /// A `bsync` on a pair that holds no barrier (spec/BARRIERS.md §4, step 1).
+    NoBarrier,
+    /// A `bsync` from a thread the barrier does not expect
+    /// (spec/BARRIERS.md §4, step 1).
+    UnexpectedThread,
+    /// A `bsync` from a thread that has already arrived
+    /// (spec/BARRIERS.md §4, step 1).
+    ThreadAlreadyArrived,
+    /// A `bsync` that blocks while no path is paused, which would leave the
+    /// warp without an active path (spec/EXECUTION-MODEL.md §2).
+    BlockWithNoPausedPath,
+    /// A `bsync` that releases paths blocked at a different `bsync`
+    /// instruction (spec/EXECUTION-MODEL.md §2).
+    ReleaseAtDifferentInstructions,
 }
 
 impl From<float::Error> for Illegal {

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::illegal::Illegal;
 
 const ROM_ADDRESS: u32 = 0x0000_0000;
@@ -97,12 +99,51 @@ impl AtomicOp {
     }
 }
 
+/// A barrier: a pair of words that holds one (spec/BARRIERS.md §1, §2).
+/// Both masks are read from memory, where all of its state is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Barrier {
+    /// The warp that executed the `binit`.
+    pub owner: usize,
+    /// *E*, at the pair's address.
+    pub expected: u32,
+    /// *R*, at the pair's address plus 4.
+    pub arrived: u32,
+}
+
+impl Barrier {
+    /// *R* is neither empty nor *E* (spec/BARRIERS.md §2).
+    pub fn is_waiting(&self) -> bool {
+        self.arrived != 0 && !self.is_spent()
+    }
+
+    /// *R* = *E* (spec/BARRIERS.md §2).
+    pub fn is_spent(&self) -> bool {
+        self.arrived == self.expected
+    }
+}
+
+/// What `binit` or `bsync` writes to a pair (spec/BARRIERS.md §3, §4).
+/// Unlike a [`Store`], it does not end the barrier the pair holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarrierWrite {
+    /// `binit`: *E* = `expected`, *R* empty; the pair now holds a barrier of
+    /// `owner`.
+    Init { address: u32, owner: usize, expected: u32 },
+    /// `bsync`: *R* = `arrived`.
+    Arrive { address: u32, arrived: u32 },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddressSpace {
     rom: [u8; ROM_SIZE],
     /// Each byte of the scratchpad, `None` until something writes it: reading
     /// it before then is illegal (spec/MEMORY.md §2, "Initial contents").
     scratchpad: Vec<Option<u8>>,
+    /// The pairs that hold a barrier, by address, with the warp each belongs
+    /// to (spec/BARRIERS.md §2). The model keeps it only to detect illegal
+    /// acts; it is not part of the observation (spec/BARRIERS.md §6.1).
+    barriers: BTreeMap<u32, usize>,
 }
 
 /// The little-endian word at `offset` (RISC-V unprivileged ISA, "Memory").
@@ -113,7 +154,7 @@ fn little_endian(bytes: impl Iterator<Item = u8>) -> u32 {
 
 impl AddressSpace {
     pub fn new(rom: [u8; ROM_SIZE]) -> AddressSpace {
-        AddressSpace { rom, scratchpad: vec![None; SCRATCHPAD_SIZE] }
+        AddressSpace { rom, scratchpad: vec![None; SCRATCHPAD_SIZE], barriers: BTreeMap::new() }
     }
 
     /// The instruction word at `pc`. Code is fetched from the code region
@@ -121,14 +162,26 @@ impl AddressSpace {
     pub fn fetch(&self, pc: u32) -> Result<u32, Illegal> {
         match Region::of(pc) {
             Region::Scratchpad => Err(Illegal::FetchFromScratchpad),
-            _ => self.load(pc, 4),
+            _ => self.read(pc, 4),
         }
     }
 
-    /// The `size` bytes at `address`, little-endian, zero-extended. Reading a
+    /// The `size` bytes at `address`, little-endian, zero-extended, as a load
+    /// or an atomic access reads them. Reading a scratchpad byte that nothing
+    /// has written is illegal (spec/MEMORY.md §2, "Initial contents"), and so
+    /// is reading a pair that holds a barrier (spec/BARRIERS.md §2).
+    pub fn load(&self, address: u32, size: u32) -> Result<u32, Illegal> {
+        if self.barriers.contains_key(&pair_of(address)) {
+            return Err(Illegal::BarrierRead);
+        }
+        self.read(address, size)
+    }
+
+    /// The `size` bytes at `address`, little-endian, zero-extended, whatever
+    /// the barriers: what an observer outside the machine sees. Reading a
     /// scratchpad byte that nothing has written is illegal (spec/MEMORY.md
     /// §2, "Initial contents").
-    pub fn load(&self, address: u32, size: u32) -> Result<u32, Illegal> {
+    pub fn read(&self, address: u32, size: u32) -> Result<u32, Illegal> {
         debug_assert!(matches!(size, 1 | 2 | 4), "Invalid load size {size}");
         if !address.is_multiple_of(size) {
             unreachable!("Unaligned access reached address space!")
@@ -149,7 +202,10 @@ impl AddressSpace {
         }
     }
 
-    pub fn eval_store(&self, address: u32, size: u32, value: u32) -> Result<Store, Illegal> {
+    /// A store from warp `warp_id`. A store to a pair that holds a barrier
+    /// ends it, and is illegal while the barrier waits, or from another warp
+    /// unless the barrier is spent (spec/BARRIERS.md §2).
+    pub fn eval_store(&self, warp_id: usize, address: u32, size: u32, value: u32) -> Result<Store, Illegal> {
         debug_assert!(matches!(size, 1 | 2 | 4), "Invalid store size {size}");
         if !address.is_multiple_of(size) {
             unreachable!("Unaligned access reached address space!")
@@ -158,10 +214,14 @@ impl AddressSpace {
         let value = value & (u32::MAX >> (32 - 8 * size));
         let region = Region::of(address);
         match region {
-            Region::Rom => Err(Illegal::StoreToRom),
-            Region::Scratchpad => Ok(Store { region, address, size, value }),
-            Region::Unmapped => Err(Illegal::UnmappedAddress),
+            Region::Rom => return Err(Illegal::StoreToRom),
+            Region::Scratchpad => {},
+            Region::Unmapped => return Err(Illegal::UnmappedAddress),
         }
+        if let Some(barrier) = self.barrier(pair_of(address)) {
+            check_barrier_write(&barrier, warp_id)?;
+        }
+        Ok(Store { region, address, size, value })
     }
 
     pub fn commit_store(&mut self, store: Store) {
@@ -169,9 +229,83 @@ impl AddressSpace {
 
         // Only the scratchpad can be written: eval_store refuses the rest.
         let Store { address, size, value, .. } = store;
+        self.write(address, size, value);
+        // Anything but `binit` and `bsync` that writes a pair ends the
+        // barrier it holds (spec/BARRIERS.md §2).
+        self.barriers.remove(&pair_of(address));
+    }
+
+    /// Writes the low `size` bytes of `value` at `address` in the scratchpad.
+    fn write(&mut self, address: u32, size: u32, value: u32) {
         let offset = (address - SCRATCHPAD_BASE) as usize;
         for (i, b) in value.to_le_bytes().into_iter().take(size as usize).enumerate() {
             self.scratchpad[offset + i] = Some(b);
+        }
+    }
+}
+
+/// The address of the naturally aligned 8-byte pair holding `address`. An
+/// aligned access of at most 8 bytes touches only that pair.
+fn pair_of(address: u32) -> u32 {
+    address & !7
+}
+
+/// Whether warp `warp_id` may write a pair that holds `barrier`
+/// (spec/BARRIERS.md §2).
+fn check_barrier_write(barrier: &Barrier, warp_id: usize) -> Result<(), Illegal> {
+    if barrier.is_waiting() {
+        Err(Illegal::WriteToWaitingBarrier)
+    } else if barrier.owner != warp_id && !barrier.is_spent() {
+        Err(Illegal::BarrierOfAnotherWarp)
+    } else {
+        Ok(())
+    }
+}
+
+// Barriers (spec/BARRIERS.md)
+impl AddressSpace {
+    /// Whether `address` may hold a barrier: a naturally aligned pair in
+    /// memory a store may write (spec/BARRIERS.md §1).
+    pub fn check_pair(address: u32) -> Result<(), Illegal> {
+        if !address.is_multiple_of(8) {
+            return Err(Illegal::UnalignedAccess);
+        }
+        match Region::of(address) {
+            Region::Scratchpad => Ok(()),
+            Region::Rom => Err(Illegal::StoreToRom),
+            Region::Unmapped => Err(Illegal::UnmappedAddress),
+        }
+    }
+
+    /// The barrier the pair at `address` holds, if it holds one.
+    pub fn barrier(&self, address: u32) -> Option<Barrier> {
+        let &owner = self.barriers.get(&address)?;
+        let word = |a| self.read(a, 4).expect("binit writes both words of a pair");
+        Some(Barrier { owner, expected: word(address), arrived: word(address + 4) })
+    }
+
+    /// `binit` from warp `warp_id` with *E* = `expected` (spec/BARRIERS.md
+    /// §3). Illegal while the pair holds a waiting barrier, or another warp's
+    /// that is not spent (§2).
+    pub fn eval_binit(&self, warp_id: usize, address: u32, expected: u32) -> Result<BarrierWrite, Illegal> {
+        Self::check_pair(address)?;
+        if let Some(barrier) = self.barrier(address) {
+            check_barrier_write(&barrier, warp_id)?;
+        }
+        Ok(BarrierWrite::Init { address, owner: warp_id, expected })
+    }
+
+    pub fn commit_barrier_write(&mut self, write: BarrierWrite) {
+        match write {
+            BarrierWrite::Init { address, owner, expected } => {
+                self.write(address, 4, expected);
+                self.write(address + 4, 4, 0);
+                self.barriers.insert(address, owner);
+            },
+            BarrierWrite::Arrive { address, arrived } => {
+                debug_assert!(self.barriers.contains_key(&address), "bsync writes only a pair that holds a barrier");
+                self.write(address + 4, 4, arrived);
+            },
         }
     }
 }
@@ -218,7 +352,7 @@ mod tests {
     }
 
     fn store(address_space: &mut AddressSpace, address: u32, size: u32, value: u32) {
-        let store = address_space.eval_store(address, size, value).unwrap();
+        let store = address_space.eval_store(0, address, size, value).unwrap();
         address_space.commit_store(store);
     }
 
@@ -266,6 +400,68 @@ mod tests {
     #[test]
     #[should_panic(expected = "Unaligned access reached address space!")]
     fn unaligned_store_panics() {
-        AddressSpace::new([0; ROM_SIZE]).eval_store(SCRATCHPAD_BASE + 1, 4, 0).ok();
+        AddressSpace::new([0; ROM_SIZE]).eval_store(0, SCRATCHPAD_BASE + 1, 4, 0).ok();
+    }
+
+    /// An address space whose pair at the scratchpad's base holds a barrier
+    /// of warp 0 with *E* = {0, 1} and *R* = `arrived`.
+    fn with_barrier(arrived: u32) -> AddressSpace {
+        let mut address_space = AddressSpace::new([0; ROM_SIZE]);
+        address_space.commit_barrier_write(BarrierWrite::Init { address: SCRATCHPAD_BASE, owner: 0, expected: 0b11 });
+        if arrived != 0 {
+            address_space.commit_barrier_write(BarrierWrite::Arrive { address: SCRATCHPAD_BASE, arrived });
+        }
+        address_space
+    }
+
+    #[test]
+    fn a_pair_holds_a_barrier_from_binit_until_a_store_writes_it() {
+        // spec/BARRIERS.md §2: only bsync reads the pair, and a store by its
+        // warp to an idle barrier ends it.
+        let mut address_space = with_barrier(0);
+        assert_eq!(address_space.barrier(SCRATCHPAD_BASE), Some(Barrier { owner: 0, expected: 0b11, arrived: 0 }));
+        assert_eq!(address_space.load(SCRATCHPAD_BASE, 4), Err(Illegal::BarrierRead));
+        assert_eq!(address_space.load(SCRATCHPAD_BASE + 7, 1), Err(Illegal::BarrierRead));
+        assert_eq!(address_space.read(SCRATCHPAD_BASE, 4), Ok(0b11));
+        assert_eq!(address_space.load(SCRATCHPAD_BASE + 8, 1), Err(Illegal::UnwrittenMemory));
+
+        store(&mut address_space, SCRATCHPAD_BASE + 6, 1, 0xAB);
+        assert_eq!(address_space.barrier(SCRATCHPAD_BASE), None);
+        assert_eq!(address_space.load(SCRATCHPAD_BASE + 4, 4), Ok(0x00AB_0000));
+    }
+
+    #[test]
+    fn writing_a_waiting_barrier_is_illegal_for_every_warp() {
+        // spec/BARRIERS.md §2, §6.3; binit included.
+        let address_space = with_barrier(0b01);
+        for warp_id in [0, 1] {
+            assert_eq!(address_space.eval_store(warp_id, SCRATCHPAD_BASE + 4, 4, 0), Err(Illegal::WriteToWaitingBarrier));
+            assert_eq!(address_space.eval_binit(warp_id, SCRATCHPAD_BASE, 1), Err(Illegal::WriteToWaitingBarrier));
+        }
+    }
+
+    #[test]
+    fn another_warp_may_write_a_barrier_only_once_it_is_spent() {
+        // spec/BARRIERS.md §2.
+        let idle = with_barrier(0);
+        assert_eq!(idle.eval_store(1, SCRATCHPAD_BASE, 1, 0), Err(Illegal::BarrierOfAnotherWarp));
+        assert_eq!(idle.eval_binit(1, SCRATCHPAD_BASE, 1), Err(Illegal::BarrierOfAnotherWarp));
+        assert!(idle.eval_store(0, SCRATCHPAD_BASE, 1, 0).is_ok());
+        assert!(idle.eval_binit(0, SCRATCHPAD_BASE, 1).is_ok());
+
+        let mut spent = with_barrier(0b11);
+        assert!(spent.eval_store(1, SCRATCHPAD_BASE, 1, 0).is_ok());
+        let binit = spent.eval_binit(1, SCRATCHPAD_BASE, 0b100).unwrap();
+        spent.commit_barrier_write(binit);
+        assert_eq!(spent.barrier(SCRATCHPAD_BASE), Some(Barrier { owner: 1, expected: 0b100, arrived: 0 }));
+    }
+
+    #[test]
+    fn a_barrier_is_an_aligned_pair_a_store_may_write() {
+        // spec/BARRIERS.md §1.
+        assert_eq!(AddressSpace::check_pair(SCRATCHPAD_BASE), Ok(()));
+        assert_eq!(AddressSpace::check_pair(SCRATCHPAD_BASE + 4), Err(Illegal::UnalignedAccess));
+        assert_eq!(AddressSpace::check_pair(ROM_ADDRESS), Err(Illegal::StoreToRom));
+        assert_eq!(AddressSpace::check_pair(SCRATCHPAD_BASE - 8), Err(Illegal::UnmappedAddress));
     }
 }

@@ -141,8 +141,10 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     which applies it; so an illegal instruction changes nothing
     (`CONTRACT.md` §1, guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
     are in, with two threads storing to overlapping bytes illegal. The CSR
-    instructions (`Thread::eval_csr`), `yield` and `wdone` are in; barriers
-    are `todo!()`, not written yet, and the timing CSRs
+    instructions (`Thread::eval_csr`), `yield` and `wdone` are in, and so
+    are `binit` and `bsync`: a `bsync` blocks the active path or combines
+    it with the paths blocked on its barrier, and a blocked path waits
+    after the `bsync` that blocked it. The timing CSRs are `todo!()`,
     because the spec leaves them TBD; `fence` does nothing. The warp-level
     atomics (`wamo.<op>`) and `xrank` are in: an atomic is one access for the
     active path, listing every thread's ID. `sig` and `wait` are decoded, and
@@ -155,7 +157,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     (`SCRATCHPAD_BASE`, `SCRATCHPAD_SIZE`), loaded and stored, each byte
     unwritten until a store writes it, reading an unwritten byte and
     fetching from it illegal (`spec/MEMORY.md` §1–§2). Every other address
-    is unmapped.
+    is unmapped. It records which pairs hold a barrier, and whose, to
+    detect the illegal acts of `spec/BARRIERS.md` §2; `read` sees barrier
+    words, as an observer outside the machine does, and `load` does not.
   - `src/machine.rs`: a `Machine` owns the warps and the address space, and
     gives every warp one turn in order of ID (`step_all`), skipping a warp
     that has executed `wdone`, and passing the address space into
@@ -173,8 +177,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   not restore it.
 - The custom instructions are `yield`, `wdone`, `binit`, `bsync`, `sig`,
   `wait` and the `wamo.<op>` atomics (`spec/ISA.md` §4), all specified
-  (`spec/BARRIERS.md`, `spec/RACES.md` §3.1, `spec/ATOMICS.md` §1.1); `yield`,
-  `wdone` and the atomics are implemented. The CSV has no rows for the
+  (`spec/BARRIERS.md`, `spec/RACES.md` §3.1, `spec/ATOMICS.md` §1.1); all
+  but `sig` and `wait` are implemented. The CSV has no rows for the
   atomics, `sig` or `wait` (`FINDINGS.md` F10). The DMA instructions are drafted in
   `spec/MEMORY.md` §4.
 - Warps run in any interleaving (`spec/RACES.md`). `Machine::step_all`'s
@@ -188,7 +192,7 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   check that SoftFloat is linked with its RISC-V specialization and keeps its
   state per host thread, the F semantics, the decoder on hand-encoded words, a
   thread's registers and flags, the CSRs, warp runs including `lw`/`sw`,
-  store conflicts, `yield` and `wdone`, stepping the machine, and the
+  store conflicts, `yield`, `wdone`, atomics and barriers, stepping the machine, and the
   inspectors. Say how many tests ran and passed; do not claim a run you did
   not see.
 

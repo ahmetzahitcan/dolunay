@@ -1,9 +1,18 @@
-use crate::address_space::{Access, AccessKind, AddressSpace, AtomicOp, Region, Store};
+use crate::address_space::{Access, AccessKind, AddressSpace, AtomicOp, BarrierWrite, Region, Store};
 use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::Illegal;
 use crate::path::{Path, Split};
 use crate::thread::{CsrContext, Effect, LoadStore, Thread};
+
+// A barrier holds each set of threads as a mask in one word, bit t for thread
+// t (spec/BARRIERS.md §1, §6.6).
+const _: () = assert!(THREADS_PER_WARP <= 32, "a barrier's masks are one word each");
+
+/// The threads of `path` as a barrier's mask (spec/BARRIERS.md §1).
+fn thread_mask(path: &Path) -> u32 {
+    path.threads().fold(0, |mask, t| mask | 1 << t.thread_id)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Warp {
@@ -171,6 +180,8 @@ pub struct Step {
     accesses: Vec<Access>,
     /// The stores of the instruction, none overlapping another.
     stores: Vec<Store>,
+    /// What `binit` or `bsync` writes to its pair.
+    barrier_write: Option<BarrierWrite>,
     /// Where the threads of the active path go next.
     split: Split,
     /// The PC in `next` whose part is the next active path.
@@ -180,7 +191,8 @@ pub struct Step {
     control: Option<Control>,
 }
 
-/// What `yield` and `wdone` do to the warp (spec/EXECUTION-MODEL.md §2).
+/// What `yield`, `wdone` and `bsync` do to the warp (spec/EXECUTION-MODEL.md
+/// §2, spec/BARRIERS.md §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Control {
     /// The active path goes to the back of the queue of paused paths, and the
@@ -188,6 +200,12 @@ enum Control {
     Yield,
     /// The warp finishes.
     Finish,
+    /// The active path becomes blocked, and the path at the front of the
+    /// queue, which `eval` checked exists, becomes active.
+    Block,
+    /// The active path combines with the blocked paths whose threads are in
+    /// `arrived`, the barrier's *R* before this `bsync`.
+    Release { arrived: u32 },
 }
 
 impl Step {
@@ -220,6 +238,7 @@ impl Warp {
         let mut effects = Vec::with_capacity(path.size());
         let mut accesses = Vec::new();
         let mut stores = Vec::new();
+        let mut barrier_write = None;
         let mut control = None;
 
         // Every thread goes to `pc`, and the path stays whole.
@@ -284,7 +303,7 @@ impl Warp {
                 }
                 for (t, store) in thread_stores {
                     accesses.push(store.access(t.thread_id));
-                    stores.push(t.eval_store(store, address_space)?);
+                    stores.push(t.eval_store(self.warp_id, store, address_space)?);
                 }
                 uniform(fall_through)
             },
@@ -344,7 +363,7 @@ impl Warp {
                 }
                 let old = address_space.load(address, 4)?;
                 let new = operands.into_iter().fold(old, |value, operand| op.apply(value, operand));
-                stores.push(address_space.eval_store(address, 4, new)?);
+                stores.push(address_space.eval_store(self.warp_id, address, 4, new)?);
                 for t in path.threads() {
                     effects.push((t.thread_id, vec![Effect::WriteX { rd, value: old }]));
                 }
@@ -359,7 +378,58 @@ impl Warp {
                 uniform(fall_through)
             },
             Sig { .. } | Wait { .. } => todo!("signals (spec/RACES.md §3.1): not written yet"),
-            Binit { .. } | Bsync { .. } => todo!("barriers (spec/BARRIERS.md): not written yet"),
+            Binit { rs1, imm } | Bsync { rs1, imm } => {
+                // One access for the whole active path, at one address
+                // (spec/BARRIERS.md §1, §3).
+                let address = path.leader().x(rs1)?.wrapping_add(imm);
+                for t in path.threads() {
+                    if t.x(rs1)?.wrapping_add(imm) != address {
+                        return Err(Illegal::NonUniformOperand);
+                    }
+                }
+                AddressSpace::check_pair(address)?;
+                let mut thread_ids: Vec<usize> = path.threads().map(|t| t.thread_id).collect();
+                thread_ids.sort();
+                let access = |address, size, kind| Access { thread_ids: thread_ids.clone(), address, size, kind };
+                let threads = thread_mask(path);
+
+                if let Binit { .. } = instruction {
+                    barrier_write = Some(address_space.eval_binit(self.warp_id, address, threads)?);
+                    accesses.push(access(address, 8, AccessKind::Store));
+                } else {
+                    // spec/BARRIERS.md §4.
+                    let barrier = address_space.barrier(address).ok_or(Illegal::NoBarrier)?;
+                    if barrier.owner != self.warp_id {
+                        return Err(Illegal::BarrierOfAnotherWarp);
+                    }
+                    if threads & !barrier.expected != 0 {
+                        return Err(Illegal::UnexpectedThread);
+                    }
+                    if threads & barrier.arrived != 0 {
+                        return Err(Illegal::ThreadAlreadyArrived);
+                    }
+                    let arrived = barrier.arrived | threads;
+                    barrier_write = Some(BarrierWrite::Arrive { address, arrived });
+                    accesses.push(access(address, 8, AccessKind::Load));
+                    accesses.push(access(address + 4, 4, AccessKind::Store));
+
+                    if arrived == barrier.expected {
+                        // The paths it releases must have blocked at this
+                        // `bsync` (spec/EXECUTION-MODEL.md §2). A blocked path
+                        // waits after the `bsync` that blocked it.
+                        let mut released = self.blocked_paths.iter().filter(|p| barrier.arrived & 1 << p.leader_id() != 0);
+                        if released.any(|p| p.pc() != fall_through) {
+                            return Err(Illegal::ReleaseAtDifferentInstructions);
+                        }
+                        control = Some(Control::Release { arrived: barrier.arrived });
+                    } else if self.paused_paths.is_empty() {
+                        return Err(Illegal::BlockWithNoPausedPath);
+                    } else {
+                        control = Some(Control::Block);
+                    }
+                }
+                uniform(fall_through)
+            },
 
             // Every other instruction is executed by each thread of the active
             // path on its own state.
@@ -374,13 +444,13 @@ impl Warp {
         // The part holding the leader continues (spec/EXECUTION-MODEL.md §2).
         let active_pc = next.pc_of(path.leader_id());
 
-        Ok(Step { pc, effects, accesses, stores, split: next, active_pc, control })
+        Ok(Step { pc, effects, accesses, stores, barrier_write, split: next, active_pc, control })
     }
 
     /// Applies `step`, which [`Warp::eval`] must have computed from this warp
     /// and `address_space` as they are now: nothing may step in between.
     pub fn commit(&mut self, step: Step, address_space: &mut AddressSpace) {
-        let Step { pc, effects, stores, split: next, active_pc, control, .. } = step;
+        let Step { pc, effects, stores, barrier_write, split: next, active_pc, control, .. } = step;
         let mut path = self.active_path.take().unwrap();
         debug_assert_eq!(path.pc(), pc, "a step commits only to the state it was computed from");
 
@@ -389,6 +459,9 @@ impl Warp {
         }
         for s in stores {
             address_space.commit_store(s);
+        }
+        if let Some(w) = barrier_write {
+            address_space.commit_barrier_write(w);
         }
 
         // The other parts join the back of the queue in the split's order,
@@ -412,6 +485,19 @@ impl Warp {
                 self.paused_paths.push(yielded);
             }
             Some(Control::Finish) => self.done = true,
+            Some(Control::Block) => {
+                let front = self.paused_paths.remove(0);
+                let blocked = self.active_path.replace(front).expect("checked above");
+                self.blocked_paths.push(blocked);
+            }
+            Some(Control::Release { arrived }) => {
+                let (released, still_blocked) = std::mem::take(&mut self.blocked_paths)
+                    .into_iter()
+                    .partition(|p| arrived & 1 << p.leader_id() != 0);
+                self.blocked_paths = still_blocked;
+                let active = self.active_path.take().expect("checked above");
+                self.active_path = Some(Path::combine(active, released));
+            }
         }
     }
 }
@@ -683,7 +769,7 @@ mod tests {
     /// Returns the step's accesses, the warp, and the word after.
     fn run_wamo(instruction: u32, old: u32, operand: impl Fn(usize) -> u32) -> (Vec<Access>, Warp, u32) {
         let mut addrs = rom_of(&[instruction]);
-        let store = addrs.eval_store(SCRATCHPAD_BASE, 4, old).unwrap();
+        let store = addrs.eval_store(0, SCRATCHPAD_BASE, 4, old).unwrap();
         addrs.commit_store(store);
         let mut warp = Warp::new(0);
         for t in warp.threads_mut() {
@@ -1325,6 +1411,208 @@ mod tests {
             );
             assert_eq!(warp, warp_before, "instr 0x{instr:08x}");
             assert_eq!(addrs, addrs_before, "instr 0x{instr:08x}");
+        }
+    }
+
+    // Barriers, custom-0 (spec/BARRIERS.md §5), checked against the decoder in
+    // `barrier_words_decode_as_written`.
+    const BINIT_0_X5: u32 = 0x0002900B; // binit 0(x5)
+    const BINIT_8_X5: u32 = 0x0082900B; // binit 8(x5)
+    const BSYNC_0_X5: u32 = 0x0002A00B; // bsync 0(x5)
+    const BSYNC_8_X5: u32 = 0x0082A00B; // bsync 8(x5)
+    const BEQ_X6_X0_8: u32 = 0x00030463; // beq x6, x0, 8
+    const ADDI_X7_X0_1: u32 = 0x00100393; // addi x7, x0, 1
+
+    #[test]
+    fn barrier_words_decode_as_written() {
+        use control_unit::decode;
+        use Instruction::{Addi, Beq, Binit, Bsync};
+        assert_eq!(decode(BINIT_0_X5), Some(Binit { rs1: 5, imm: 0 }));
+        assert_eq!(decode(BINIT_8_X5), Some(Binit { rs1: 5, imm: 8 }));
+        assert_eq!(decode(BSYNC_0_X5), Some(Bsync { rs1: 5, imm: 0 }));
+        assert_eq!(decode(BSYNC_8_X5), Some(Bsync { rs1: 5, imm: 8 }));
+        assert_eq!(decode(BEQ_X6_X0_8), Some(Beq { rs1: 6, rs2: 0, imm: 8 }));
+        assert_eq!(decode(ADDI_X7_X0_1), Some(Addi { rd: 7, rs1: 0, imm: 1 }));
+    }
+
+    /// The mask of the threads `keep` selects (spec/BARRIERS.md §1).
+    fn mask(keep: impl Fn(usize) -> bool) -> u32 {
+        (0..THREADS_PER_WARP).filter(|&t| keep(t)).fold(0, |m, t| m | 1 << t)
+    }
+
+    /// A warp running `code`, each thread holding the scratchpad's base in x5
+    /// and its ID's parity in x6, so `beq x6, x0` sends the even threads,
+    /// thread 0's, one way and the odd ones the other.
+    fn barrier_warp(code: &[u32]) -> (Warp, AddressSpace) {
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, SCRATCHPAD_BASE);
+            t.xregs.write(6, t.thread_id as u32 & 1);
+        }
+        (warp, rom_of(code))
+    }
+
+    fn blocked(warp: &Warp) -> Vec<(usize, u32)> {
+        warp.blocked_paths().iter().map(|p| (p.leader_id(), p.pc())).collect()
+    }
+
+    /// *E* and *R* of the pair at the scratchpad's base, as memory holds them.
+    fn pair(addrs: &AddressSpace) -> (u32, u32) {
+        (addrs.read(SCRATCHPAD_BASE, 4).unwrap(), addrs.read(SCRATCHPAD_BASE + 4, 4).unwrap())
+    }
+
+    /// Steps `warp` and checks that the step is `expected` and changes nothing
+    /// (CONTRACT.md §1, guarantee 2).
+    fn assert_step_illegal(warp: &mut Warp, addrs: &mut AddressSpace, expected: Illegal) {
+        let (warp_before, addrs_before) = (warp.clone(), addrs.clone());
+        assert_eq!(warp.step(addrs), Err(expected));
+        assert_eq!(*warp, warp_before);
+        assert_eq!(*addrs, addrs_before);
+    }
+
+    #[test]
+    fn binit_expects_the_active_path_and_is_one_write_of_the_pair() {
+        // spec/BARRIERS.md §3; spec/RACES.md §2.
+        let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5]);
+        let step = warp.eval(&addrs).unwrap();
+        let all: Vec<usize> = (0..THREADS_PER_WARP).collect();
+        assert_eq!(step.accesses(), [Access { thread_ids: all, address: SCRATCHPAD_BASE, size: 8, kind: AccessKind::Store }]);
+        warp.commit(step, &mut addrs);
+
+        assert_eq!(pair(&addrs), (mask(|_| true), 0));
+        assert_eq!(addrs.barrier(SCRATCHPAD_BASE).map(|b| b.owner), Some(0));
+        assert_eq!(active(&warp), (0, 4));
+    }
+
+    #[test]
+    fn bsync_by_every_expected_thread_releases_and_leaves_the_barrier_spent() {
+        // spec/BARRIERS.md §4, §6.4, §6.5: the path continues, and a second
+        // bsync without a binit is illegal.
+        let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, BSYNC_0_X5, BSYNC_0_X5]);
+        warp.step(&mut addrs).unwrap();
+        let step = warp.eval(&addrs).unwrap();
+        let all: Vec<usize> = (0..THREADS_PER_WARP).collect();
+        assert_eq!(step.accesses(), [
+            Access { thread_ids: all.clone(), address: SCRATCHPAD_BASE, size: 8, kind: AccessKind::Load },
+            Access { thread_ids: all, address: SCRATCHPAD_BASE + 4, size: 4, kind: AccessKind::Store },
+        ]);
+        warp.commit(step, &mut addrs);
+
+        assert_eq!(pair(&addrs), (mask(|_| true), mask(|_| true)));
+        assert_eq!(active(&warp), (0, 8));
+        assert_eq!(warp.all_paths().count(), 1);
+        assert_step_illegal(&mut warp, &mut addrs, Illegal::ThreadAlreadyArrived);
+    }
+
+    #[test]
+    fn a_path_blocks_until_the_last_expected_thread_arrives() {
+        if THREADS_PER_WARP < 2 {
+            return;
+        }
+        // The even threads reach the bsync first and block; the odd ones
+        // arrive one instruction later and release them
+        // (spec/BARRIERS.md §4; spec/EXECUTION-MODEL.md §2).
+        let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, BEQ_X6_X0_8, ADDI_X7_X0_1, BSYNC_0_X5]);
+        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs).unwrap();
+        assert_eq!(active(&warp), (0, 12));
+        assert_eq!(paused(&warp), [(1, 8)]);
+
+        warp.step(&mut addrs).unwrap();
+        assert_eq!(active(&warp), (1, 8));
+        assert_eq!(paused(&warp), []);
+        assert_eq!(blocked(&warp), [(0, 16)]);
+        assert_eq!(pair(&addrs), (mask(|_| true), mask(|t| t % 2 == 0)));
+
+        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs).unwrap();
+        assert_eq!(active(&warp), (0, 16));
+        assert_eq!(warp.all_paths().count(), 1);
+        let ids: Vec<usize> = warp.active_path().threads().map(|t| t.thread_id).collect();
+        assert_eq!(ids, (0..THREADS_PER_WARP).collect::<Vec<_>>());
+        assert_eq!(pair(&addrs), (mask(|_| true), mask(|_| true)));
+    }
+
+    #[test]
+    fn releasing_a_path_blocked_at_another_bsync_is_illegal() {
+        if THREADS_PER_WARP < 2 {
+            return;
+        }
+        // spec/EXECUTION-MODEL.md §2: the even threads block at 12, and the
+        // odd ones would release them from the bsync at 8.
+        let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, BEQ_X6_X0_8, BSYNC_0_X5, BSYNC_0_X5]);
+        for _ in 0..3 {
+            warp.step(&mut addrs).unwrap();
+        }
+        assert_eq!(active(&warp), (1, 8));
+        assert_eq!(blocked(&warp), [(0, 16)]);
+        assert_step_illegal(&mut warp, &mut addrs, Illegal::ReleaseAtDifferentInstructions);
+    }
+
+    #[test]
+    fn a_bsync_that_blocks_with_no_paused_path_is_illegal() {
+        if THREADS_PER_WARP < 2 {
+            return;
+        }
+        // spec/EXECUTION-MODEL.md §2: the even threads block on the first
+        // barrier, and the odd ones on the second, which expects every thread.
+        let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, BINIT_8_X5, BEQ_X6_X0_8, BSYNC_8_X5, BSYNC_0_X5]);
+        for _ in 0..4 {
+            warp.step(&mut addrs).unwrap();
+        }
+        assert_eq!(active(&warp), (1, 12));
+        assert_eq!(paused(&warp), []);
+        assert_step_illegal(&mut warp, &mut addrs, Illegal::BlockWithNoPausedPath);
+    }
+
+    #[test]
+    fn bsync_needs_a_barrier_of_its_warp_that_expects_its_threads() {
+        // spec/BARRIERS.md §4, step 1.
+        let init = |owner, expected| BarrierWrite::Init { address: SCRATCHPAD_BASE, owner, expected };
+        let cases = [
+            (None, Illegal::NoBarrier),
+            (Some(init(1, mask(|_| true))), Illegal::BarrierOfAnotherWarp),
+            (Some(init(0, mask(|t| t != LAST))), Illegal::UnexpectedThread),
+        ];
+        for (write, expected) in cases {
+            let (mut warp, mut addrs) = barrier_warp(&[BSYNC_0_X5]);
+            if let Some(w) = write {
+                addrs.commit_barrier_write(w);
+            }
+            assert_step_illegal(&mut warp, &mut addrs, expected);
+        }
+    }
+
+    #[test]
+    fn a_barrier_address_must_be_one_aligned_pair_a_store_may_write() {
+        // spec/BARRIERS.md §1, for binit and bsync alike.
+        let cases: [(fn(usize) -> u32, Illegal); 4] = [
+            (|t| SCRATCHPAD_BASE + 8 * (t == LAST) as u32, Illegal::NonUniformOperand),
+            (|_| SCRATCHPAD_BASE + 4, Illegal::UnalignedAccess),
+            (|_| 0, Illegal::StoreToRom),
+            (|_| SCRATCHPAD_BASE - 8, Illegal::UnmappedAddress),
+        ];
+        for instruction in [BINIT_0_X5, BSYNC_0_X5] {
+            for (x5, expected) in cases {
+                if expected == Illegal::NonUniformOperand && THREADS_PER_WARP < 2 {
+                    continue;
+                }
+                let (mut warp, mut addrs) = barrier_warp(&[instruction]);
+                for t in warp.threads_mut() {
+                    t.xregs.write(5, x5(t.thread_id));
+                }
+                assert_step_illegal(&mut warp, &mut addrs, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_load_or_atomic_of_a_barrier_is_illegal() {
+        // spec/BARRIERS.md §2: only bsync reads the pair.
+        for instruction in [LW_X6_0_X5, WAMOADD_X7_X6_X5] {
+            let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, instruction]);
+            warp.step(&mut addrs).unwrap();
+            assert_step_illegal(&mut warp, &mut addrs, Illegal::BarrierRead);
         }
     }
 }

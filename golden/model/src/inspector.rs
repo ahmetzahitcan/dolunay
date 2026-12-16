@@ -38,8 +38,8 @@ impl Inspector {
         (0..WARPS_PER_MACHINE).map(move |wid| WarpInspector::new(machine.clone(), wid))
     }
 
-    /// The word at `address`, as a load sees it, or `None` if a byte of it
-    /// has not been written (spec/MEMORY.md §2, "Initial contents"), as
+    /// The word at `address`, barrier words included, or `None` if a byte of
+    /// it has not been written (spec/MEMORY.md §2, "Initial contents"), as
     /// [`ThreadInspector::xreg`] gives `None` for an unwritten register.
     ///
     /// Panics: if `address` is unaligned or unmapped.
@@ -47,7 +47,7 @@ impl Inspector {
         if !address.is_multiple_of(4) {
             panic!("Error in inspector!")
         }
-        match self.machine.address_space().load(address, 4) {
+        match self.machine.address_space().read(address, 4) {
             Ok(value) => Some(value),
             Err(Illegal::UnwrittenMemory) => None,
             Err(e) => panic!("Error in inspector! {e:?}"),
@@ -406,9 +406,9 @@ mod tests {
     #[test]
     fn load_word_is_none_until_every_byte_is_written() {
         let mut address_space = rom_of(&[]);
-        let store = address_space.eval_store(SCRATCHPAD_BASE + 4, 1, 0xAB).unwrap();
+        let store = address_space.eval_store(0, SCRATCHPAD_BASE + 4, 1, 0xAB).unwrap();
         address_space.commit_store(store);
-        let store = address_space.eval_store(SCRATCHPAD_BASE + 8, 4, 0x1234_5678).unwrap();
+        let store = address_space.eval_store(0, SCRATCHPAD_BASE + 8, 4, 0x1234_5678).unwrap();
         address_space.commit_store(store);
         let inspector = Inspector::new(Machine::new(address_space));
 

@@ -23,7 +23,7 @@ New here? Read in this order:
 | Machine modelled | the **next** variant: threads in lockstep per path, the PC rule, whole-warp finishing, scratchpad + DMA, barriers in memory |
 | Specification | RISC-V standard + [`spec/`](spec/): the ISA, the execution model, atomic accesses, barriers and races between warps, approved; memory and DMA a draft; the timing CSRs, the warp-level data instructions and the memory map are TBD |
 | Design | the model executes the spec literally; a program of its own, in Rust |
-| Code | **a skeleton** — the Rust package in `model/`, linked against Berkeley SoftFloat: the decoder; the RV32I and F semantics; a machine of warps stepped one instruction of the active path at a time; branches and `jalr` splitting the active path by next PC; `lw`, `flw`, `lb`, `lbu`, `lh`, `lhu`, `sb`, `sh`, `sw`, and `fsw`, atomic per instruction, with store conflicts illegal; a scratchpad at a placeholder base and size, reading an unwritten byte or fetching from it illegal; reads of unwritten registers illegal; the CSRs and the Zicsr instructions; `yield` and `wdone`; warps taking turns in order of ID, skipping a finished warp, as the model's own choice of interleaving; the warp-level atomics and `xrank`; read-only inspectors over a machine. Barriers are `todo!()`, not written yet; signals (decoded only) and the detection of races between warps are not in yet; `fence` does nothing; the timing CSRs are `todo!()`, TBD in the spec |
+| Code | **a skeleton** — the Rust package in `model/`, linked against Berkeley SoftFloat: the decoder; the RV32I and F semantics; a machine of warps stepped one instruction of the active path at a time; branches and `jalr` splitting the active path by next PC; `lw`, `flw`, `lb`, `lbu`, `lh`, `lhu`, `sb`, `sh`, `sw`, and `fsw`, atomic per instruction, with store conflicts illegal; a scratchpad at a placeholder base and size, reading an unwritten byte or fetching from it illegal; reads of unwritten registers illegal; the CSRs and the Zicsr instructions; `yield` and `wdone`; warps taking turns in order of ID, skipping a finished warp, as the model's own choice of interleaving; the warp-level atomics and `xrank`; barriers (`binit`, `bsync`); read-only inspectors over a machine. Signals (decoded only) and the detection of races between warps are not in yet; `fence` does nothing; the timing CSRs are `todo!()`, TBD in the spec |
 | Memory | a 4 KiB ROM at address 0, and the scratchpad at a placeholder base and size; no main memory or DMA yet |
 | Kernel build | the previous variant's kernels, to be rewritten; the build scripts call `riscv32-unknown-elf-*`, and each machine supplies shims (`CONTRACT.md` §5) |
 | Geometry | 32 threads per warp (`CONTRACT.md` §2); warps per machine **undecided** — defined in one place (`model/src/geometry.rs`), assumed nowhere else; warps per machine and the initial PC are placeholders there |
@@ -42,15 +42,14 @@ There is nothing to run yet. The tests check that SoftFloat is linked with its
 RISC-V specialization and keeps its state per host thread, the floating-point
 and integer semantics, that the decoder handles a few hand-encoded words, a
 thread's registers and flags, the CSRs, warp runs including `lw`/`sw`, store
-conflicts, `yield` and `wdone`, stepping the machine, and the inspectors.
+conflicts, `yield`, `wdone`, atomics and barriers, stepping the machine, and the inspectors.
 
 ## Next steps
 
 In order; each is a small step to discuss before it is coded.
 
-1. **Finish the step of one path**: splitting by next PC is in, with the part
-   holding the path's leader staying active and the others queued; `bsync`
-   (`spec/BARRIERS.md`) is not, and needs writable memory first.
+1. **Run a machine to its end**: `run`, a `Schedule` trait, budgets and
+   termination, returning an `Outcome`; round robin is the reference run.
 2. **Later, in any order:** the observation writer (`CONTRACT.md` §4);
    SoftFloat behind an interface; the output descriptor format, and the
    request to the RTL owner.

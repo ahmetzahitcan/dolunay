@@ -133,6 +133,18 @@ impl Path {
     }
 }
 
+impl Path {
+    /// `self` and `others` as one path at `self`'s PC, its threads in order
+    /// of ID. Only `bsync` combines paths (spec/EXECUTION-MODEL.md §2).
+    pub fn combine(mut self, others: Vec<Path>) -> Path {
+        for other in others {
+            self.threads.extend(other.threads);
+        }
+        self.threads.sort_by_key(|t| t.thread_id);
+        self
+    }
+}
+
 // Leader access
 impl Path {
     /// The path's leader: its thread with the lowest ID
