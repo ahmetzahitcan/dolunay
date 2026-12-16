@@ -142,13 +142,17 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     (`CONTRACT.md` §1, guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
     are in, with two threads storing to overlapping bytes illegal. The CSR
     instructions (`Thread::eval_csr`), `yield` and `wdone` are in; barriers
-    are `todo!()` until the model has writable memory, and the timing CSRs
+    are `todo!()`, not written yet, and the timing CSRs
     because the spec leaves them TBD; `fence` does nothing. Signals, the
     warp-level atomics and `xrank` are not in yet. After a split, the part
     holding the path's leader (its thread with the lowest ID) stays active,
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).
-  - `src/address_space.rs`: a 4 KiB ROM at address 0 and a debug region that
+  - `src/address_space.rs`: a 4 KiB ROM at address 0, fetched from and
+    loaded; the scratchpad, at a placeholder base and size
+    (`SCRATCHPAD_BASE`, `SCRATCHPAD_SIZE`), loaded and stored, each byte
+    unwritten until a store writes it, reading an unwritten byte and
+    fetching from it illegal (`spec/MEMORY.md` §1–§2); and a debug region that
     prints its accesses. The debug region is temporary and not part of the
     spec; while it exists it contradicts `CONTRACT.md` §2 ("no access has a
     side effect beyond reading or writing it").

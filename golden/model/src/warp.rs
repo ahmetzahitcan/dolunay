@@ -21,7 +21,7 @@ pub struct Warp {
 // Constructors
 impl Warp {
     pub fn new(warp_id: usize) -> Self {
-        Self { 
+        Self {
             warp_id,
             blocked_paths: Vec::with_capacity(THREADS_PER_WARP - 1),
             paused_paths: Vec::with_capacity(THREADS_PER_WARP - 1),
@@ -95,7 +95,7 @@ impl Warp {
 
     pub fn inactive_paths_mut(&mut self) -> impl Iterator<Item = &mut Path> {
         self.paused_paths.iter_mut().chain(self.blocked_paths.iter_mut())
-    }   
+    }
 
     pub fn runnable_paths(&self) -> impl Iterator<Item = &Path> {
         self.active_path.iter().chain(self.paused_paths.iter())
@@ -204,7 +204,7 @@ impl Warp {
         let pc = path.pc();
         let fall_through = path.pc_plus(4).expect("an aligned PC plus 4 is aligned");
 
-        let instruction = control_unit::decode(address_space.load(pc)?).ok_or(Illegal::IllegalInstruction)?;
+        let instruction = control_unit::decode(address_space.fetch(pc)?).ok_or(Illegal::IllegalInstruction)?;
 
         let mut effects = Vec::with_capacity(path.size());
         let mut stores = Vec::new();
@@ -252,7 +252,7 @@ impl Warp {
             Lw { .. } | Flw { .. } | Lb { .. } | Lh { .. } | Lbu { .. } | Lhu { .. } => {
                 for t in path.threads() {
                     let access = t.new_mem_access(instruction)?;
-                    effects.push((t.thread_id, vec![t.eval_load(access, address_space)]));
+                    effects.push((t.thread_id, vec![t.eval_load(access, address_space)?]));
                 }
                 uniform(fall_through)
             },
@@ -354,7 +354,7 @@ impl Warp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{address_space::ROM_SIZE, geometry::THREADS_PER_WARP};
+    use crate::{address_space::{ROM_SIZE, SCRATCHPAD_BASE}, geometry::THREADS_PER_WARP};
 
     /// A ROM holding `words` from address 0.
     fn rom_of(words: &[u32]) -> AddressSpace {
@@ -407,9 +407,9 @@ mod tests {
         0xA000_0000 | tid as u32
     }
 
-    /// The address thread t uses in the store tests. A debug slot is the only
-    /// address a store can succeed on until the scratchpad exists; that test
-    /// goes with the debug unit.
+    /// The address thread t uses in the older store tests: a debug slot,
+    /// from before the scratchpad existed; that test goes with the debug
+    /// unit.
     const DEBUG_BASE: u32 = 0xFFFF_FF00;
 
     #[test]
@@ -522,6 +522,49 @@ mod tests {
     fn an_unmapped_lw_changes_nothing() {
         let addr = |tid| if tid == LAST { ROM_SIZE as u32 } else { DATA + 4 * tid as u32 };
         assert_illegal_and_unchanged(LW_X6_0_X5, addr, Illegal::UnmappedAddress);
+    }
+
+    #[test]
+    fn stores_to_the_scratchpad_are_read_back_by_later_loads() {
+        // sw x6, 0(x5); lw x6, 0(x5) with each thread's own word: thread t
+        // stores 3t and reads it back after overwriting x6 with ~t.
+        let mut addrs = rom_with_data(&[SW_X6_0_X5, LW_X6_0_X5]);
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, SCRATCHPAD_BASE + 4 * t.thread_id as u32);
+            t.xregs.write(6, 3 * t.thread_id as u32);
+        }
+        warp.step(&mut addrs).unwrap();
+        for t in warp.threads_mut() {
+            t.xregs.write(6, !(t.thread_id as u32));
+        }
+        warp.step(&mut addrs).unwrap();
+
+        for tid in 0..THREADS_PER_WARP {
+            assert_eq!(warp.thread(tid).xregs.read(6), Some(3 * tid as u32), "thread {tid}");
+        }
+    }
+
+    #[test]
+    fn loading_an_unwritten_scratchpad_word_changes_nothing() {
+        // spec/MEMORY.md §2, "Initial contents".
+        let addr = |tid| SCRATCHPAD_BASE + 4 * tid as u32;
+        assert_illegal_and_unchanged(LW_X6_0_X5, addr, Illegal::UnwrittenMemory);
+    }
+
+    #[test]
+    fn fetching_from_the_scratchpad_is_illegal() {
+        // spec/MEMORY.md §1. The jump itself is legal; the fetch after it is not.
+        const JALR_X0_0_X5: u32 = 0x00028067; // jalr x0, 0(x5)
+        assert_eq!(control_unit::decode(JALR_X0_0_X5), Some(Instruction::Jalr { rd: 0, rs1: 5, imm: 0 }));
+        let mut addrs = rom_of(&[JALR_X0_0_X5]);
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, SCRATCHPAD_BASE);
+        }
+        warp.step(&mut addrs).unwrap();
+        assert_eq!(warp.active_path().pc(), SCRATCHPAD_BASE);
+        assert_eq!(warp.step(&mut addrs), Err(Illegal::FetchFromScratchpad));
     }
 
     #[test]

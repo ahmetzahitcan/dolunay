@@ -11,7 +11,7 @@
 use std::rc::Rc;
 
 use crate::{
-    geometry::{THREADS_PER_WARP, WARPS_PER_MACHINE}, machine::Machine, path::Path, thread::Thread, warp::Warp,
+    geometry::{THREADS_PER_WARP, WARPS_PER_MACHINE}, illegal::Illegal, machine::Machine, path::Path, thread::Thread, warp::Warp,
 };
 
 #[derive(Debug, Clone)]
@@ -38,12 +38,20 @@ impl Inspector {
         (0..WARPS_PER_MACHINE).map(move |wid| WarpInspector::new(machine.clone(), wid))
     }
 
-    /// The word at `address`, as a load sees it.
-    pub fn load_word(&self, address: u32) -> u32 {
+    /// The word at `address`, as a load sees it, or `None` if a byte of it
+    /// has not been written (spec/MEMORY.md §2, "Initial contents"), as
+    /// [`ThreadInspector::xreg`] gives `None` for an unwritten register.
+    ///
+    /// Panics: if `address` is unaligned or unmapped.
+    pub fn load_word(&self, address: u32) -> Option<u32> {
         if !address.is_multiple_of(4) {
             panic!("Error in inspector!")
         }
-        self.machine.address_space().load(address).expect("Error in inspector!")
+        match self.machine.address_space().load(address, 4) {
+            Ok(value) => Some(value),
+            Err(Illegal::UnwrittenMemory) => None,
+            Err(e) => panic!("Error in inspector! {e:?}"),
+        }
     }
 }
 
@@ -258,7 +266,7 @@ impl ThreadInspector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::address_space::{AddressSpace, ROM_SIZE};
+    use crate::address_space::{AddressSpace, ROM_SIZE, SCRATCHPAD_BASE};
 
     // The first and the last warp and thread, so the tests hold for any geometry.
     const LAST_WARP: usize = WARPS_PER_MACHINE - 1;
@@ -391,8 +399,22 @@ mod tests {
     #[test]
     fn load_word_reads_the_rom() {
         let inspector = Inspector::new(Machine::new(rom_of(&[ADDI_X7_X0_5, 0x1234_5678])));
-        assert_eq!(inspector.load_word(0), ADDI_X7_X0_5);
-        assert_eq!(inspector.load_word(4), 0x1234_5678);
+        assert_eq!(inspector.load_word(0), Some(ADDI_X7_X0_5));
+        assert_eq!(inspector.load_word(4), Some(0x1234_5678));
+    }
+
+    #[test]
+    fn load_word_is_none_until_every_byte_is_written() {
+        let mut address_space = rom_of(&[]);
+        let store = address_space.eval_store(SCRATCHPAD_BASE + 4, 1, 0xAB).unwrap();
+        address_space.commit_store(store);
+        let store = address_space.eval_store(SCRATCHPAD_BASE + 8, 4, 0x1234_5678).unwrap();
+        address_space.commit_store(store);
+        let inspector = Inspector::new(Machine::new(address_space));
+
+        assert_eq!(inspector.load_word(SCRATCHPAD_BASE), None);
+        assert_eq!(inspector.load_word(SCRATCHPAD_BASE + 4), None);
+        assert_eq!(inspector.load_word(SCRATCHPAD_BASE + 8), Some(0x1234_5678));
     }
 
     #[test]

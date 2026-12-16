@@ -15,6 +15,11 @@ pub enum Illegal {
     UnmappedAddress,
     UnalignedAccess,
     StoreToRom,
+    /// A fetch from the scratchpad (spec/MEMORY.md §1).
+    FetchFromScratchpad,
+    /// A read of a scratchpad byte that nothing has written
+    /// (spec/MEMORY.md §2, "Initial contents").
+    UnwrittenMemory,
     StoreConflict,
     MisalignedInstructionAddress,
     /// A read of a register (`x1`–`x31`, `f0`–`f31`) or of `fflags` the
