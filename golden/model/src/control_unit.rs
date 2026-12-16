@@ -159,8 +159,8 @@ pub enum Instruction {
     Csrrsi { rd: u8, uimm: u8, csr: Csr },
     Csrrci { rd: u8, uimm: u8, csr: Csr },
 
-    // FENCE, and every other MISC-MEM word with funct3 = 000; what it does is
-    // TBD (golden/spec/ISA.md §2)
+    // FENCE, and every other MISC-MEM word with funct3 = 000; does nothing
+    // (golden/spec/ISA.md §2)
     Fence,
 
     // Zicond operations

@@ -413,7 +413,7 @@ impl Thread {
             FmvXW { rd, rs1, .. } => to_x(rd, f(rs1)?),
             FmvWX { rd, rs1, .. } => to_f(rd, x(rs1)?),
 
-            Fence => todo!("fence: TBD (spec/ISA.md §2)"),
+            Fence => Vec::new(),
 
             // These instructions must be dealt with within the warp!
             Beq { .. } | Bne { .. } | Blt { .. } | Bge { .. } | Bltu { .. } | Bgeu { .. }
@@ -598,6 +598,19 @@ mod tests {
         assert_eq!(effects.len(), 2);
         assert_eq!(effects[0], Effect::WriteF { rd: 3, value: 0x3EAA_AAAB });
         assert_eq!(effects[1], Effect::AccumulateFflags { flags: softfloat::FLAG_INEXACT });
+    }
+
+    #[test]
+    fn fence_does_nothing() {
+        // spec/ISA.md §2: fence, fence.tso and pause alike.
+        for word in [0x0FF0_000F, 0x8330_000F, 0x0100_000F] {
+            assert_eq!(crate::control_unit::decode(word), Some(Fence));
+        }
+        let mut t = test_thread();
+        t.xregs.write(1, 5);
+        let before = t.clone();
+        step(&mut t, 0, Fence).unwrap();
+        assert_eq!(t, before);
     }
 
     #[test]

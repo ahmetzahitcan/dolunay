@@ -1,7 +1,7 @@
 # Golden Model Contract
 
 **Status: authoritative for everything under `golden/`.** Written 2026-11-04;
-amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09 and 2026-12-14 for the redesign. History is in
+amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14 and 2026-12-16 for the redesign. History is in
 git.
 
 This file says what the golden model *is*, what it must guarantee, and what it is
@@ -141,8 +141,7 @@ detail, stop and ask for that detail to be written into this file *first*.
   whose only edges between warps are DMA handles and signals
   (`spec/RACES.md` §3). A race is illegal. Within a warp, a load returns
   the latest store before it in the warp program order, so no
-  communication needs a fence. What `fence` does is TBD until the rest of
-  the memory model is.
+  communication needs a fence. `fence` does nothing (`spec/ISA.md` §2).
 - **Geometry.** A warp has 32 threads. How many warps a machine has is open.
 - **Barriers.** A barrier is a pair of words in memory with a fixed format, and `binit`
   and `bsync` work on it (`spec/BARRIERS.md`). A blocked thread needs no state
@@ -188,7 +187,6 @@ detail, stop and ask for that detail to be written into this file *first*.
 | DMA: the instructions and their rules (not MMIO, §2), drafted in `spec/MEMORY.md`; until it is approved, the parts of `spec/RACES.md` about transfers rest on that draft | What kernels can move between the memories; which accesses race | `spec/MEMORY.md` |
 | Signals: how many IDs, the width of a count, the encoding of `wait`, and the counts' line in the observation | What kernels can express; what G2 compares | `spec/RACES.md` §6.1 |
 | How the timing CSRs (`cycle`, `time`, `instret`, the HPM counters) work in this variant | What kernels can measure on the machine | `spec/` |
-| What `fence` does | What kernels must do to order memory once the scratchpad and DMA exist | `spec/ISA.md` |
 | The memory map and the initial PC | Where code and data live; where every thread starts | `spec/` |
 
 **Rule:** every open item becomes a *named knob with a declared default*, plus a

@@ -2,7 +2,7 @@
 
 **Status: approved 2026-12-05.** Started from the maintainer's proposal of
 2026-11-07; revised 2026-11-16 for the redesign, 2026-12-05 for the order
-of paths and of warps, and 2026-12-14 for races between warps. §1–§3 are the rules; §4 is analysis behind them and §5
+of paths and of warps, 2026-12-14 for races between warps, and 2026-12-16 for `fence`. §1–§3 are the rules; §4 is analysis behind them and §5
 lists what is TBD. *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -102,8 +102,8 @@ the value of the latest store to it before the load in the WPO, or the
 byte's initial value if there is none, so a load sees the latest earlier
 store of *any* thread of the warp. Between warps, two conflicting accesses
 must be ordered by happens-before ([`RACES.md`](RACES.md) §3–§4), so no
-communication between warps needs a fence either. What `fence` does is TBD
-until the rest of the memory model is.
+communication between warps needs a fence either. `fence` does nothing
+([`ISA.md`](ISA.md) §2).
 
 Further rules:
 

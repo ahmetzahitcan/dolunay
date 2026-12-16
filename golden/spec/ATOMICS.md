@@ -117,7 +117,6 @@ path, beside `xrole` ([`ISA.md`](ISA.md) §3), would provide it.
 2. **Widths** other than a word.
 3. **`aq` and `rl`:** memory needs no ordering beyond happens-before
    ([`RACES.md`](RACES.md) §3), and atomic accesses add no edges to it, so
-   they would order nothing; whether the encodings keep them is TBD, with
-   `fence` ([`ISA.md`](ISA.md) §2).
+   they would order nothing; whether the encodings keep them is TBD.
 4. **DMA:** whether an atomic access may target memory that a transfer in
    flight reads or writes.

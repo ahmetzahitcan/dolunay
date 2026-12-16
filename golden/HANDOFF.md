@@ -37,12 +37,11 @@ delete it once its content has been acted on or moved into its owning file
    coding it.
 2. **`RACES.md` §6:** the open items of signals (§6.1) and which warps
    provably never end (§6.2).
-3. **`MEMORY.md`:** D1–D7 approved, D13 dropped (2026-12-15). Next: D8,
-   `fence`, defined at the level of a warp; then whether serialising a bank
-   conflict must keep other warps out (§6.10, to analyse with the
-   maintainer); raise the third integer read port with the RTL side (§6.8),
-   align it with `RACES.md` (§6.9), then approve it, with its change to
-   `ISA.md` §4 (custom-1).
+3. **`MEMORY.md`:** D1–D8 approved, D13 dropped; `fence` does nothing
+   (2026-12-16). Next: whether serialising a bank conflict must keep other
+   warps out (§6.10, to analyse with the maintainer); raise the third
+   integer read port with the RTL side (§6.8), align it with `RACES.md`
+   (§6.9), then approve it, with its change to `ISA.md` §4 (custom-1).
 4. **Model code:** signals, race detection, the early report of a stuck
    warp, the sanity runs (`AGENTS.md` §6), each as a small step discussed first.
 5. **Commit** only with the maintainer's approval, per commit.

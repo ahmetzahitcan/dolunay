@@ -142,8 +142,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     (`CONTRACT.md` §1, guarantee 2). `lw`, `flw`, `sw`, `fsw` and the subword loads and stores
     are in, with two threads storing to overlapping bytes illegal. The CSR
     instructions (`Thread::eval_csr`), `yield` and `wdone` are in; barriers
-    are `todo!()` until the model has writable memory, and `fence` and the
-    timing CSRs because the spec leaves them TBD. After a split, the part
+    are `todo!()` until the model has writable memory, and the timing CSRs
+    because the spec leaves them TBD; `fence` does nothing. After a split, the part
     holding the path's leader (its thread with the lowest ID) stays active,
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).

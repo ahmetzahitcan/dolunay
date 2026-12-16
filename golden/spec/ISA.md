@@ -1,6 +1,6 @@
 # ISA
 
-**Status: approved 2026-12-05; amended 2026-12-14.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-05; amended 2026-12-14 and 2026-12-16.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in [`README.md`](README.md#terminology).
 
 Each thread of Dolunay is a RISC-V hart as the ratified unprivileged ISA
@@ -26,7 +26,11 @@ the privileged CSRs, such as `mstatus` or `mhartid`. F is always enabled.
 - **Not implemented**, so their words decode to no instruction: `ecall`,
   `ebreak`, `fence.i` (there is no Zifencei) and `wfi`.
 - **`fence`**, and every other MISC-MEM word with funct3 = 000, such as
-  `fence.tso` and `pause`: TBD, until the memory model is complete.
+  `fence.tso` and `pause`, does nothing. Memory needs no ordering beyond
+  the warp program order and happens-before
+  ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §3,
+  [`RACES.md`](RACES.md) §3), so a fence has nothing to order. It does not
+  order accesses between warps: only signals and DMA handles do.
 - **Rounding.** `frm` reads as zero and cannot be changed (§3), so `rm = 111`
   (dynamic) selects RNE.
 - **Initial state.** Reading a register (`x1`–`x31`, `f0`–`f31`) or `fflags`

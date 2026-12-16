@@ -236,13 +236,13 @@ into it without a wait between.
 A count wraps when it fills its field, and §3.3 makes the wrap harmless: a
 handle names at most one transfer in flight.
 
-### 5.5 What `fence` would be for
+### 5.5 Why `fence` does nothing
 
-Memory is already sequentially consistent between warps, and §3.4 leaves no
-order of a transfer's effects to observe. `dma.wait` is the only ordering
-instruction the machine needs, and it orders completion, not visibility. So
-`fence` has nothing left to order, which bears on its TBD in
-[`ISA.md`](ISA.md) §2 (§7, D8).
+Between warps, memory is ordered only by happens-before
+([`RACES.md`](RACES.md) §3), whose edges are signals and DMA handles, and
+§3.4 leaves no order of a transfer's effects to observe. `dma.wait` orders
+completion, not visibility. So `fence` has nothing left to order, and it
+does nothing ([`ISA.md`](ISA.md) §2; §7, D8).
 
 ### 5.6 Uninitialised bytes and the observation
 
@@ -287,8 +287,8 @@ bytes, carved out by software from `xwarpid` and `xthrid`
    registers (§4), unlike F's R4 instructions, which read float registers: the
    RTL needs a third read port on the integer register file, or two cycles to
    read the operands. To be checked with the RTL before the encodings settle.
-9. **Alignment with [`RACES.md`](RACES.md)**, if it is approved: §3.4, §5.1
-   and §5.5 still speak of one fixed memory order of the warps.
+9. **Alignment with [`RACES.md`](RACES.md)**, if it is approved: §3.4 and
+   §5.1 still speak of one fixed memory order of the warps.
 10. **Serialising without keeping other warps out.**
     [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5 says a lockstep access
     that banks serialise over several cycles must keep other warps'
@@ -319,7 +319,7 @@ Each is a proposal; the alternatives are what the draft rejected.
 | D5 | Transfers are asynchronous, completed by `dma.wait` (maintainer, §3.3) | synchronous: the transfer completes within its instruction | Keeps DMA's point, overlapping copies with computation; synchronous would stall every warp for the whole copy ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5) |
 | D6 | A block in flight is locked, and accessing it is illegal (maintainer, §3.4) | DMA as a scheduled agent, copying a fixed amount per turn | The spec stays timeless and DMA takes no turns; software cannot consume a block while it streams in |
 | D7 | Issued once per active path, operands uniform (maintainer, §3.2) | one transfer per thread | Matches atomics and barriers |
-| D8 | — (no decision) `fence` is left TBD; §5.5 notes it would order nothing | `fence` as a wait for all transfers | Reusing `fence` gives it a meaning RVWMO does not |
+| D8 | `fence` does nothing (maintainer, §5.5) | `fence` as a wait for all of the warp's transfers; `fence` illegal | Standard code, compiled code included, runs unchanged; a kernel that relies on `fence` to order warps has a race, which the model reports |
 | D9 | A handle is the issuing warp's ID and its count of transfers issued before, broadcast to the active path's `rd`; any warp may wait for any handle; waiting for a finished one does nothing (maintainer: waiting for one transfer, handles global and named by warp; §3.2–§3.3) | a slot number in a hardware queue; a count over the whole machine; handles private to their warp; IDs chosen by the kernel, or transfers raising a kernel-chosen signal ([`RACES.md`](RACES.md) §3.1) — rejected by the maintainer, 2026-12-13 | Counting keeps handles independent of hardware queue depth; naming the warp keeps them deterministic when warps do not take turns in a fixed order |
 | D10 | `dma.get` and `dma.put` take funct3 `000` and `001` of custom-1 (`0101011`), R4-type; `dma.wait` takes funct3 `011` of custom-0, I-type (maintainer, §4) | all three on custom-0's free funct3 values; a descriptor in the scratchpad, one operand; the length in an immediate | The opcode alone gives the format; costs a second decoded opcode, and custom-0 keeps three free funct3 values |
 | D11 | Each warp's transfers complete in order: waiting for a handle completes every earlier transfer of the same warp (maintainer, §3.3) | completion in any order, each wait completing only its own transfer; one order over the whole machine | Two counters per warp instead of a set of handles; waiting for everything needs no instruction; waiting for a short transfer behind a long one waits for both |
