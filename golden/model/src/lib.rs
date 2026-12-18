@@ -12,4 +12,5 @@ pub mod thread;
 pub mod warp;
 pub mod path;
 pub mod machine;
+pub mod schedule;
 pub mod inspector;

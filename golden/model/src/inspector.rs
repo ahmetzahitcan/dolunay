@@ -272,6 +272,9 @@ mod tests {
     const LAST_WARP: usize = WARPS_PER_MACHINE - 1;
     const LAST_THREAD: usize = THREADS_PER_WARP - 1;
 
+    /// Enough instructions for each warp in every test here.
+    const BUDGET: u64 = 10;
+
     const ADDI_X7_X0_5: u32 = 0x00500393; // addi x7, x0, 5
     const BNE_X5_X0_12: u32 = 0x00029663; // bne x5, x0, 12
 
@@ -286,13 +289,13 @@ mod tests {
 
     #[test]
     fn close_returns_the_machine_unchanged() {
-        let machine = Machine::new(rom_of(&[ADDI_X7_X0_5]));
+        let machine = Machine::new(rom_of(&[ADDI_X7_X0_5]), BUDGET);
         assert_eq!(Inspector::new(machine.clone()).close(), Some(machine));
     }
 
     #[test]
     fn close_returns_none_while_another_inspector_lives() {
-        let machine = Machine::new(rom_of(&[ADDI_X7_X0_5]));
+        let machine = Machine::new(rom_of(&[ADDI_X7_X0_5]), BUDGET);
         let inspector = Inspector::new(machine.clone());
         let thread = inspector.warp(LAST_WARP).thread(LAST_THREAD);
 
@@ -302,7 +305,7 @@ mod tests {
 
     #[test]
     fn an_iterator_keeps_the_machine_open() {
-        let machine = Machine::new(rom_of(&[ADDI_X7_X0_5]));
+        let machine = Machine::new(rom_of(&[ADDI_X7_X0_5]), BUDGET);
         let inspector = Inspector::new(machine.clone());
         let threads = inspector.warp(0).threads();
         let again = inspector.clone();
@@ -314,7 +317,7 @@ mod tests {
 
     #[test]
     fn thread_reads_registers_and_pc() {
-        let mut machine = Machine::new(rom_of(&[ADDI_X7_X0_5]));
+        let mut machine = Machine::new(rom_of(&[ADDI_X7_X0_5]), BUDGET);
         machine.step_all().unwrap();
         let inspector = Inspector::new(machine);
 
@@ -330,7 +333,7 @@ mod tests {
 
     #[test]
     fn warps_and_threads_come_in_id_order() {
-        let inspector = Inspector::new(Machine::new(rom_of(&[])));
+        let inspector = Inspector::new(Machine::new(rom_of(&[]), BUDGET));
         let wids: Vec<_> = inspector.warps().map(|w| w.warp_id()).collect();
         assert_eq!(wids, (0..WARPS_PER_MACHINE).collect::<Vec<_>>());
         let tids: Vec<_> = inspector.warp(LAST_WARP).threads().map(|t| t.thread_id()).collect();
@@ -340,7 +343,7 @@ mod tests {
     #[test]
     fn paths_split_by_branch_are_seen_in_leader_order() {
         // Only the last warp's threads disagree on the branch.
-        let mut machine = Machine::new(rom_of(&[BNE_X5_X0_12]));
+        let mut machine = Machine::new(rom_of(&[BNE_X5_X0_12]), BUDGET);
         for wid in 0..WARPS_PER_MACHINE {
             for t in machine.warp_mut(wid).threads_mut() {
                 let x5 = if wid == LAST_WARP { t.thread_id % 2 } else { 0 };
@@ -384,7 +387,7 @@ mod tests {
 
     #[test]
     fn navigation_round_trips() {
-        let inspector = Inspector::new(Machine::new(rom_of(&[])));
+        let inspector = Inspector::new(Machine::new(rom_of(&[]), BUDGET));
         let thread = inspector.warp(LAST_WARP).thread(LAST_THREAD).path().warp().machine()
             .warp(LAST_WARP).thread(LAST_THREAD);
         assert_eq!((thread.warp_id(), thread.thread_id()), (LAST_WARP, LAST_THREAD));
@@ -398,7 +401,7 @@ mod tests {
 
     #[test]
     fn load_word_reads_the_rom() {
-        let inspector = Inspector::new(Machine::new(rom_of(&[ADDI_X7_X0_5, 0x1234_5678])));
+        let inspector = Inspector::new(Machine::new(rom_of(&[ADDI_X7_X0_5, 0x1234_5678]), BUDGET));
         assert_eq!(inspector.load_word(0), Some(ADDI_X7_X0_5));
         assert_eq!(inspector.load_word(4), Some(0x1234_5678));
     }
@@ -410,7 +413,7 @@ mod tests {
         address_space.commit_store(store);
         let store = address_space.eval_store(0, SCRATCHPAD_BASE + 8, 4, 0x1234_5678).unwrap();
         address_space.commit_store(store);
-        let inspector = Inspector::new(Machine::new(address_space));
+        let inspector = Inspector::new(Machine::new(address_space, BUDGET));
 
         assert_eq!(inspector.load_word(SCRATCHPAD_BASE), None);
         assert_eq!(inspector.load_word(SCRATCHPAD_BASE + 4), None);
@@ -420,7 +423,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "Error in inspector!")]
     fn load_word_panics_on_unaligned_address() {
-        let inspector = Inspector::new(Machine::new(rom_of(&[ADDI_X7_X0_5])));
+        let inspector = Inspector::new(Machine::new(rom_of(&[ADDI_X7_X0_5]), BUDGET));
         inspector.load_word(1);
     }
 }

@@ -160,10 +160,15 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     is unmapped. It records which pairs hold a barrier, and whose, to
     detect the illegal acts of `spec/BARRIERS.md` §2; `read` sees barrier
     words, as an observer outside the machine does, and `load` does not.
-  - `src/machine.rs`: a `Machine` owns the warps and the address space, and
-    gives every warp one turn in order of ID (`step_all`), skipping a warp
-    that has executed `wdone`, and passing the address space into
-    `Warp::step`.
+  - `src/machine.rs`: a `Machine` owns the warps, the address space and each
+    warp's instruction budget, which the caller must give: there is no
+    default. `Machine::run` gives turns to the warps a `Schedule` picks, among
+    those that have neither executed `wdone` nor run out of budget, until the
+    run ends, and returns an `Outcome` (`AllWdone`, `Timeout` or `Illegal`)
+    with an `Inspector` of the final state.
+  - `src/schedule.rs`: the `Schedule` trait, which picks the warp that takes
+    the next turn, and `RoundRobin`, the reference run's: turns in order of
+    ID.
   - `src/inspector.rs`: read-only views of a machine, which take it by value
     so it cannot step while inspected, and iterate in ID order.
   - `src/illegal.rs`: the illegal acts the model detects, which end a run as
@@ -181,8 +186,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   but `sig` and `wait` are implemented. The CSV has no rows for the
   atomics, `sig` or `wait` (`FINDINGS.md` F10). The DMA instructions are drafted in
   `spec/MEMORY.md` §4.
-- Warps run in any interleaving (`spec/RACES.md`). `Machine::step_all`'s
-  round robin is the model's own choice of interleaving, which the spec
+- Warps run in any interleaving (`spec/RACES.md`). `RoundRobin`
+  is the model's own choice of interleaving, which the spec
   allows (`spec/RACES.md` §5.2). Not implemented yet: detecting races and
   broken splits between warps (vector clocks, `spec/RACES.md` §5.2);
   ending the run as `illegal` as soon as one warp is stuck
@@ -192,7 +197,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   check that SoftFloat is linked with its RISC-V specialization and keeps its
   state per host thread, the F semantics, the decoder on hand-encoded words, a
   thread's registers and flags, the CSRs, warp runs including `lw`/`sw`,
-  store conflicts, `yield`, `wdone`, atomics and barriers, stepping the machine, and the
+  store conflicts, `yield`, `wdone`, atomics and barriers, running a machine to each
+  `Outcome` and under several schedules, and the
   inspectors. Say how many tests ran and passed; do not claim a run you did
   not see.
 

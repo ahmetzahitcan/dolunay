@@ -10,7 +10,7 @@ use crate::thread::{CsrContext, Effect, LoadStore, Thread};
 const _: () = assert!(THREADS_PER_WARP <= 32, "a barrier's masks are one word each");
 
 /// The threads of `path` as a barrier's mask (spec/BARRIERS.md §1).
-fn thread_mask(path: &Path) -> u32 {
+pub(crate) fn thread_mask(path: &Path) -> u32 {
     path.threads().fold(0, |mask, t| mask | 1 << t.thread_id)
 }
 

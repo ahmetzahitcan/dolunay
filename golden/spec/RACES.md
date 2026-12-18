@@ -168,7 +168,7 @@ it at the first race, before any load whose value this would not fix.
 The model still executes **one interleaving of its own choosing**, the
 **reference run**: any order the model fixes, so its observation stays
 reproducible (`../CONTRACT.md` §1, guarantee 1). Today it is the round robin
-of `../model/src/machine.rs`; the spec does not name it, and by §5.1 the
+of `../model/src/schedule.rs`; the spec does not name it, and by §5.1 the
 choice changes nothing for a valid kernel. It checks §4 on that
 run with **vector clocks**: a clock per warp and per transfer, and for each
 word of memory its last write and its reads since, as in FastTrack (Flanagan
