@@ -72,8 +72,10 @@ the wait.
 ### 3.1 Signals
 
 A **signal** is named by an **ID**, a number the kernel chooses and passes in
-a register; how many IDs there are is TBD (§6). Each ID has a **count**: how
-many `sig`s on it have taken effect. It starts at zero.
+a register. There are 32 IDs, 0 to 31. Each ID has a **count**: how many
+`sig`s on it have taken effect. It starts at zero and is 16 bits wide: a `sig`
+on a count that is already 65,535 is illegal, and so is a `wait` whose target
+is above 65,535. Both numbers are provisional (§6).
 
 - `sig rs1` adds one to the count of *s* = `x[rs1]`.
 - `wait rs1, rs2` waits for the count of *s* = `x[rs1]` to reach the
@@ -318,9 +320,12 @@ its cost grows with the number of IDs, not of warps.
 ## 6. TBD
 
 1. **Signals (§3.1).** Open:
-   1. **How many IDs,** and the width of a count; how far a target may lie
-      from its count before a wait becomes ambiguous (proposal: less than
-      half the count's range, illegal otherwise).
+   1. **How many IDs, and the width of a count.** Provisionally 32 IDs and
+      16 bits, kept small for the RTL, with a `sig` past the top illegal
+      (§3.1). If kernels need more `sig`s than a count holds, the plan is a
+      count that wraps, compared modulo its width. A wait is then ambiguous
+      once the count lies half the range or more past its target, so that
+      change needs a rule making it illegal.
    2. **The observation:** counts are architectural state, which G2 compares
       bitwise; `../CONTRACT.md` §4 has no line for them.
    3. **Zero-length transfers as signals** ([`MEMORY.md`](MEMORY.md) §6.6):

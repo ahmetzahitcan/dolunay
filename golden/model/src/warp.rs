@@ -3,6 +3,7 @@ use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::{Illegal, Violation};
 use crate::path::{Path, Split};
+use crate::signals::{Signals, Waiting};
 use crate::thread::{self, CsrContext, Effect, LoadStore, Thread};
 
 // A barrier holds each set of threads as a mask in one word, bit t for thread
@@ -35,6 +36,10 @@ pub struct Warp {
     /// Whether the warp has executed `wdone`: it then takes no more turns
     /// (spec/EXECUTION-MODEL.md §3).
     done: bool,
+    /// What the warp's last `wait` left it waiting for. The warp takes no
+    /// turn until the count reaches the target, and its next turn clears
+    /// this (spec/RACES.md §3.1).
+    waiting: Option<Waiting>,
 }
 
 // Constructors
@@ -46,12 +51,19 @@ impl Warp {
             paused_paths: Vec::with_capacity(THREADS_PER_WARP - 1),
             active_path: Some(Path::new(INITIAL_PC, (0..THREADS_PER_WARP).map(|tid| Box::new(Thread::new(tid))).collect())),
             done: false,
+            waiting: None,
         }
     }
 
     /// Whether the warp has executed `wdone`.
     pub fn is_done(&self) -> bool {
         self.done
+    }
+
+    /// Whether the warp waits: its last `wait` found the count below the
+    /// target, and in `signals` it still is (spec/RACES.md §3.1).
+    pub fn is_waiting(&self, signals: &Signals) -> bool {
+        self.waiting.is_some_and(|w| !signals.reached(w))
     }
 }
 
@@ -192,6 +204,8 @@ pub struct Step {
     stores: Vec<Store>,
     /// What `binit` or `bsync` writes to its pair.
     barrier_write: Option<BarrierWrite>,
+    /// The signal a `sig` adds one to.
+    sig: Option<usize>,
     /// Where the threads of the active path go next.
     split: Split,
     /// The PC in `next` whose part is the next active path.
@@ -201,8 +215,8 @@ pub struct Step {
     control: Option<Control>,
 }
 
-/// What `yield`, `wdone` and `bsync` do to the warp (spec/EXECUTION-MODEL.md
-/// §2, spec/BARRIERS.md §4).
+/// What `yield`, `wdone`, `bsync` and `wait` do to the warp
+/// (spec/EXECUTION-MODEL.md §2, spec/BARRIERS.md §4, spec/RACES.md §3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Control {
     /// The active path goes to the back of the queue of paused paths, and the
@@ -216,6 +230,8 @@ enum Control {
     /// The active path combines with the blocked paths whose threads are in
     /// `arrived`, the barrier's *R* before this `bsync`.
     Release { arrived: u32 },
+    /// The warp waits, with its active path after the `wait`.
+    Wait(Waiting),
 }
 
 impl Step {
@@ -223,25 +239,38 @@ impl Step {
     pub fn accesses(&self) -> &[Access] {
         &self.accesses
     }
+
+    /// Whether the step leaves its warp waiting.
+    pub fn starts_wait(&self) -> bool {
+        matches!(self.control, Some(Control::Wait(_)))
+    }
+
+    /// Whether the step is a `wdone`.
+    pub fn finishes(&self) -> bool {
+        self.control == Some(Control::Finish)
+    }
 }
 
 // Execution methods
 impl Warp {
-    /// Executes one instruction of the active path. The address space is the
-    /// machine's, shared by every warp, so it is passed in, not owned.
-    pub fn step(&mut self, address_space: &mut AddressSpace) -> Result<(), Violation> {
-        let step = self.eval(address_space)?;
-        self.commit(step, address_space);
+    /// Executes one instruction of the active path. The address space and the
+    /// signals are the machine's, shared by every warp, so they are passed in,
+    /// not owned.
+    pub fn step(&mut self, address_space: &mut AddressSpace, signals: &mut Signals) -> Result<(), Violation> {
+        let step = self.eval(address_space, signals)?;
+        self.commit(step, address_space, signals);
         Ok(())
     }
 
     /// Computes what the next instruction of the active path does, or the
-    /// illegal act it commits, from the warp and `address_space` as they are.
+    /// illegal act it commits, from the warp, `address_space` and `signals` as
+    /// they are.
     ///
     /// Each thread is evaluated in full before the next, in order of ID, so
     /// the first one that fails is the first offender (CONTRACT.md §4).
-    pub fn eval(&self, address_space: &AddressSpace) -> Result<Step, Violation> {
+    pub fn eval(&self, address_space: &AddressSpace, signals: &Signals) -> Result<Step, Violation> {
         assert!(!self.done, "a warp that has executed wdone takes no more turns");
+        assert!(!self.is_waiting(signals), "a warp that waits takes no turn");
         let path = self.active_path();
         let pc = path.pc();
         let fall_through = path.pc_plus(4).expect("an aligned PC plus 4 is aligned");
@@ -255,6 +284,7 @@ impl Warp {
         let mut accesses = Vec::new();
         let mut stores = Vec::new();
         let mut barrier_write = None;
+        let mut sig = None;
         let mut control = None;
 
         // Names `t` in what evaluating it finds illegal.
@@ -393,7 +423,28 @@ impl Warp {
                 });
                 uniform(fall_through)
             },
-            Sig { .. } | Wait { .. } => todo!("signals (spec/RACES.md §3.1): not written yet"),
+            // `sig` and `wait` execute once for the active path, on one ID and
+            // for `wait` one target (spec/RACES.md §3.1).
+            Sig { rs1 } => {
+                let mut ids = Vec::with_capacity(path.size());
+                for t in path.threads() {
+                    ids.push(t.x(rs1).map_err(by(t))?);
+                }
+                sig = Some(signals.eval_sig(uniform_operand(&ids)?)?);
+                uniform(fall_through)
+            },
+            Wait { rs1, rs2 } => {
+                let mut ids = Vec::with_capacity(path.size());
+                let mut targets = Vec::with_capacity(path.size());
+                for t in path.threads() {
+                    ids.push(t.x(rs1).map_err(by(t))?);
+                    targets.push(t.x(rs2).map_err(by(t))?);
+                }
+                // With the count at the target already, the warp continues
+                // at once.
+                control = signals.eval_wait(uniform_operand(&ids)?, uniform_operand(&targets)?)?.map(Control::Wait);
+                uniform(fall_through)
+            },
             Binit { rs1, imm } | Bsync { rs1, imm } => {
                 // One access for the whole active path, at one address
                 // (spec/BARRIERS.md §1, §3).
@@ -464,13 +515,16 @@ impl Warp {
         // The part holding the leader continues (spec/EXECUTION-MODEL.md §2).
         let active_pc = next.pc_of(path.leader_id());
 
-        Ok(Step { pc, effects, accesses, stores, barrier_write, split: next, active_pc, control })
+        Ok(Step { pc, effects, accesses, stores, barrier_write, sig, split: next, active_pc, control })
     }
 
-    /// Applies `step`, which [`Warp::eval`] must have computed from this warp
-    /// and `address_space` as they are now: nothing may step in between.
-    pub fn commit(&mut self, step: Step, address_space: &mut AddressSpace) {
-        let Step { pc, effects, stores, barrier_write, split: next, active_pc, control, .. } = step;
+    /// Applies `step`, which [`Warp::eval`] must have computed from this warp,
+    /// `address_space` and `signals` as they are now: nothing may step in
+    /// between.
+    pub fn commit(&mut self, step: Step, address_space: &mut AddressSpace, signals: &mut Signals) {
+        let Step { pc, effects, stores, barrier_write, sig, split: next, active_pc, control, .. } = step;
+        // The warp takes this turn, so what it waited for has come.
+        self.waiting = None;
         let mut path = self.active_path.take().unwrap();
         debug_assert_eq!(path.pc(), pc, "a step commits only to the state it was computed from");
 
@@ -482,6 +536,9 @@ impl Warp {
         }
         if let Some(w) = barrier_write {
             address_space.commit_barrier_write(w);
+        }
+        if let Some(id) = sig {
+            signals.commit_sig(id);
         }
 
         // The other parts join the back of the queue in the split's order,
@@ -505,6 +562,7 @@ impl Warp {
                 self.paused_paths.push(yielded);
             }
             Some(Control::Finish) => self.done = true,
+            Some(Control::Wait(waiting)) => self.waiting = Some(waiting),
             Some(Control::Block) => {
                 let front = self.paused_paths.remove(0);
                 let blocked = self.active_path.replace(front).expect("checked above");
@@ -616,7 +674,7 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, DATA + 4 * t.thread_id as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         assert_eq!(warp.all_paths().count(), 1);
         assert_eq!(warp.active_path().pc(), 4);
@@ -634,7 +692,7 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, DATA + 4 * t.thread_id as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(5), Some(data_word(tid)), "thread {tid}");
@@ -649,7 +707,7 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, DATA);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(6), Some(data_word(0)), "thread {tid}");
@@ -670,7 +728,7 @@ mod tests {
         }
         let before = warp.clone();
 
-        assert_eq!(warp.step(&mut addrs), Err(expected.into()));
+        assert_eq!(warp.step(&mut addrs, &mut Signals::new()), Err(expected.into()));
         assert_eq!(warp, before);
         assert_eq!(addrs, addrs_before);
     }
@@ -701,11 +759,11 @@ mod tests {
             t.xregs.write(5, SCRATCHPAD_BASE + 4 * t.thread_id as u32);
             t.xregs.write(6, 3 * t.thread_id as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         for t in warp.threads_mut() {
             t.xregs.write(6, !(t.thread_id as u32));
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(6), Some(3 * tid as u32), "thread {tid}");
@@ -728,10 +786,10 @@ mod tests {
             (0..THREADS_PER_WARP).map(|tid| Access { thread_ids: vec![tid], address: addr(tid), size, kind }).collect()
         };
 
-        let step = warp.eval(&addrs).unwrap();
+        let step = warp.eval(&addrs, &Signals::new()).unwrap();
         assert_eq!(step.accesses(), expected(2, Store));
-        warp.commit(step, &mut addrs);
-        let step = warp.eval(&addrs).unwrap();
+        warp.commit(step, &mut addrs, &mut Signals::new());
+        let step = warp.eval(&addrs, &Signals::new()).unwrap();
         assert_eq!(step.accesses(), expected(1, Load));
     }
 
@@ -741,7 +799,7 @@ mod tests {
         const ADDI_X6_X0_1: u32 = 0x00100313; // addi x6, x0, 1
         assert_eq!(control_unit::decode(ADDI_X6_X0_1), Some(Instruction::Addi { rd: 6, rs1: 0, imm: 1 }));
         let addrs = rom_of(&[ADDI_X6_X0_1]);
-        assert_eq!(Warp::new(0).eval(&addrs).unwrap().accesses(), []);
+        assert_eq!(Warp::new(0).eval(&addrs, &Signals::new()).unwrap().accesses(), []);
     }
 
     #[test]
@@ -761,9 +819,9 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, SCRATCHPAD_BASE);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert_eq!(warp.active_path().pc(), SCRATCHPAD_BASE);
-        assert_eq!(warp.step(&mut addrs), Err(Illegal::FetchFromScratchpad.into()));
+        assert_eq!(warp.step(&mut addrs, &mut Signals::new()), Err(Illegal::FetchFromScratchpad.into()));
     }
 
     // Warp-level atomics, custom-2 (spec/ISA.md §4), checked against the
@@ -797,9 +855,9 @@ mod tests {
             t.xregs.write(5, SCRATCHPAD_BASE);
             t.xregs.write(6, operand(t.thread_id));
         }
-        let step = warp.eval(&addrs).unwrap();
+        let step = warp.eval(&addrs, &Signals::new()).unwrap();
         let accesses = step.accesses().to_vec();
-        warp.commit(step, &mut addrs);
+        warp.commit(step, &mut addrs, &mut Signals::new());
         (accesses, warp, addrs.load(SCRATCHPAD_BASE, 4).unwrap())
     }
 
@@ -868,8 +926,8 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, t.thread_id as u32 % 2);
         }
-        warp.step(&mut addrs).unwrap();
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         for tid in 0..THREADS_PER_WARP {
             let expected = if tid % 2 == 0 { Some(tid as u32 / 2) } else { None };
@@ -896,7 +954,7 @@ mod tests {
         let before = warp.clone();
 
         if THREADS_PER_WARP > 1 {
-            assert_eq!(warp.step(&mut addrs), Err(Illegal::StoreConflict.with_culprit(1)));
+            assert_eq!(warp.step(&mut addrs, &mut Signals::new()), Err(Illegal::StoreConflict.with_culprit(1)));
             assert_eq!(warp, before);
         }
     }
@@ -946,7 +1004,7 @@ mod tests {
             t.xregs.write(5, SCRATCHPAD_BASE + 4 * t.thread_id as u32);
             t.xregs.write(6, t.thread_id as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         assert_eq!(warp.all_paths().count(), 1);
         assert_eq!(warp.active_path().pc(), 4);
@@ -966,7 +1024,7 @@ mod tests {
                 t.xregs.write(5, SCRATCHPAD_BASE + size * t.thread_id as u32);
                 t.xregs.write(6, t.thread_id as u32);
             }
-            warp.step(&mut addrs).unwrap();
+            warp.step(&mut addrs, &mut Signals::new()).unwrap();
             assert_eq!(warp.all_paths().count(), 1);
             assert_eq!(warp.active_path().pc(), 4);
 
@@ -1004,13 +1062,13 @@ mod tests {
             let mut committed = stepped.clone();
             let addrs_before = addrs.clone();
 
-            let step = committed.eval(&addrs).unwrap();
-            assert_eq!(committed.eval(&addrs).unwrap(), step, "program {program:08x?}");
+            let step = committed.eval(&addrs, &Signals::new()).unwrap();
+            assert_eq!(committed.eval(&addrs, &Signals::new()).unwrap(), step, "program {program:08x?}");
             assert_eq!(committed, stepped, "program {program:08x?}");
             assert_eq!(addrs, addrs_before, "program {program:08x?}");
 
-            committed.commit(step, &mut addrs);
-            stepped.step(&mut addrs_before.clone()).unwrap();
+            committed.commit(step, &mut addrs, &mut Signals::new());
+            stepped.step(&mut addrs_before.clone(), &mut Signals::new()).unwrap();
             assert_eq!(committed, stepped, "program {program:08x?}");
         }
     }
@@ -1027,14 +1085,14 @@ mod tests {
         let addrs_before = addrs.clone();
 
         let mut warp = Warp::new(0);
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert_eq!(warp.active_path().pc(), 4);
         assert_eq!(warp.thread(0).xregs.read(7), Some(0));
         assert_eq!(warp.thread(LAST).xregs.read(7), Some(0));
 
         for i in 1..1_000_000u32 {
-            warp.step(&mut addrs).unwrap();
-            warp.step(&mut addrs).unwrap();
+            warp.step(&mut addrs, &mut Signals::new()).unwrap();
+            warp.step(&mut addrs, &mut Signals::new()).unwrap();
             assert_eq!(warp.active_path().pc(), 4);
             assert_eq!(warp.thread(0).xregs.read(1), Some(12));
             assert_eq!(warp.thread(LAST).xregs.read(1), Some(12));
@@ -1053,9 +1111,9 @@ mod tests {
         for t in warp.threads_mut() {
             t.fregs.write(1, 0);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         let before = warp.clone();
-        assert_eq!(warp.step(&mut addrs), Err(Illegal::ReservedRoundingMode.into()));
+        assert_eq!(warp.step(&mut addrs, &mut Signals::new()), Err(Illegal::ReservedRoundingMode.into()));
         assert_eq!(warp, before);
         assert_eq!(addrs, addrs_before);
     }
@@ -1084,7 +1142,7 @@ mod tests {
             }
             let before = warp.clone();
 
-            assert_eq!(warp.step(&mut addrs), Err(Illegal::UnwrittenRegister.with_culprit(LAST)), "{instruction:?}");
+            assert_eq!(warp.step(&mut addrs, &mut Signals::new()), Err(Illegal::UnwrittenRegister.with_culprit(LAST)), "{instruction:?}");
             assert_eq!(warp, before, "{instruction:?}");
             assert_eq!(addrs, addrs_before, "{instruction:?}");
         }
@@ -1094,8 +1152,8 @@ mod tests {
     fn id_csrs_read_the_warp_and_the_thread() {
         let mut addrs = rom_of(&[CSRR_X1_XWARPID, CSRR_X2_XTHRID]);
         let mut warp = Warp::new(1);
-        warp.step(&mut addrs).unwrap();
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(1), Some(1), "thread {tid}");
             assert_eq!(warp.thread(tid).xregs.read(2), Some(tid as u32), "thread {tid}");
@@ -1115,7 +1173,7 @@ mod tests {
             t.xregs.write(5, (t.thread_id % 2) as u32);
         }
         for _ in 0..4 {
-            warp.step(&mut addrs).unwrap();
+            warp.step(&mut addrs, &mut Signals::new()).unwrap();
         }
         for tid in 0..THREADS_PER_WARP {
             let leader = tid % 2;
@@ -1131,7 +1189,7 @@ mod tests {
         let mut warp = Warp::new(0);
         let mut expected = warp.clone();
         expected.active_path_mut().set_pc(4);
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert_eq!(warp, expected);
     }
 
@@ -1151,11 +1209,11 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, x5[t.thread_id % 3]);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert_eq!(active(&warp), (0, 0x110));
         assert_eq!(paused(&warp), [(1, 0x108), (2, 0x10C)]);
 
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert_eq!(active(&warp), (1, 0x108));
         assert_eq!(paused(&warp), [(2, 0x10C), (0, 0x114)]);
     }
@@ -1165,7 +1223,7 @@ mod tests {
         let mut addrs = rom_of(&[WDONE]);
         let mut warp = Warp::new(0);
         assert!(!warp.is_done());
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert!(warp.is_done());
     }
 
@@ -1180,9 +1238,9 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, (t.thread_id % 2) as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         let before = warp.clone();
-        assert_eq!(warp.step(&mut addrs), Err(Illegal::PartialWdone.into()));
+        assert_eq!(warp.step(&mut addrs, &mut Signals::new()), Err(Illegal::PartialWdone.into()));
         assert_eq!(warp, before);
     }
 
@@ -1211,7 +1269,7 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, (t.thread_id % 2 == 0) as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         assert_eq!(active(&warp), (0, 12));
         assert_eq!(paused(&warp), [(1, 4)]);
@@ -1230,7 +1288,7 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, x5[t.thread_id % 3]);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         assert_eq!(active(&warp), (0, 0x110));
         assert_eq!(paused(&warp), [(1, 0x108), (2, 0x10C)]);
@@ -1254,8 +1312,8 @@ mod tests {
             t.xregs.write(5, (t.thread_id >= 2) as u32);
             t.xregs.write(6, (t.thread_id == 1) as u32);
         }
-        warp.step(&mut addrs).unwrap();
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         assert_eq!(active(&warp), (0, 0x8));
         assert_eq!(paused(&warp), [(2, 0xC), (1, 0x10)]);
@@ -1272,7 +1330,7 @@ mod tests {
         let addrs_before = addrs.clone();
         let mut warp = Warp::new(0);
         for expected_pc in [0x8, 0xc, 0x0] {
-            warp.step(&mut addrs).unwrap();
+            warp.step(&mut addrs, &mut Signals::new()).unwrap();
             assert_eq!(warp.all_paths().count(), 1);
             assert_eq!(warp.active_path().pc(), expected_pc);
         }
@@ -1287,7 +1345,7 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, (t.thread_id % 2) as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         assert_eq!(warp.all_paths().count(), 2);
         for tid in 0..THREADS_PER_WARP {
@@ -1306,7 +1364,7 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, (t.thread_id % 2) as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         assert_eq!(warp.all_paths().count(), 1);
         assert_eq!(warp.active_path().pc(), 4);
@@ -1320,7 +1378,7 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, 0x100 + 4 * (t.thread_id % 3) as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         assert_eq!(warp.all_paths().count(), THREADS_PER_WARP.min(3));
         for tid in 0..THREADS_PER_WARP {
@@ -1340,7 +1398,7 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, 0x101);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
 
         assert_eq!(warp.all_paths().count(), 1);
         assert_eq!(warp.active_path().pc(), 0x110);
@@ -1356,7 +1414,7 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, DATA + 4 * t.thread_id as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert_eq!(warp.active_path().pc(), 4);
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).fregs.read(6), Some(data_word(tid)), "thread {tid}");
@@ -1371,7 +1429,7 @@ mod tests {
             t.xregs.write(5, SCRATCHPAD_BASE + 4 * t.thread_id as u32);
             t.fregs.write(6, 0x3F80_0000);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert_eq!(warp.active_path().pc(), 4);
     }
 
@@ -1392,13 +1450,13 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, DATA + (t.thread_id % 4) as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         let expected_lb = [0x0000_0001u32, 0xFFFF_FFFE, 0x0000_007F, 0xFFFF_FF80];
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(6), Some(expected_lb[tid % 4]), "lb thread {tid}");
         }
 
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         let expected_lbu = [0x01u32, 0xFE, 0x7F, 0x80];
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(6), Some(expected_lbu[tid % 4]), "lbu thread {tid}");
@@ -1408,13 +1466,13 @@ mod tests {
         for t in warp.threads_mut() {
             t.xregs.write(5, DATA + 2 * (t.thread_id % 2) as u32);
         }
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         let expected_lh = [0xFFFF_FE01u32, 0xFFFF_807F];
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(6), Some(expected_lh[tid % 2]), "lh thread {tid}");
         }
 
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         let expected_lhu = [0xFE01u32, 0x807F];
         for tid in 0..THREADS_PER_WARP {
             assert_eq!(warp.thread(tid).xregs.read(6), Some(expected_lhu[tid % 2]), "lhu thread {tid}");
@@ -1449,7 +1507,7 @@ mod tests {
             let warp_before = warp.clone();
 
             assert_eq!(
-                warp.step(&mut addrs),
+                warp.step(&mut addrs, &mut Signals::new()),
                 Err(Violation { rule: Illegal::MisalignedInstructionAddress, culprit: offender }),
                 "instr 0x{instr:08x}"
             );
@@ -1509,7 +1567,7 @@ mod tests {
     /// (CONTRACT.md §1, guarantee 2).
     fn assert_step_illegal(warp: &mut Warp, addrs: &mut AddressSpace, expected: impl Into<Violation>) {
         let (warp_before, addrs_before) = (warp.clone(), addrs.clone());
-        assert_eq!(warp.step(addrs), Err(expected.into()));
+        assert_eq!(warp.step(addrs, &mut Signals::new()), Err(expected.into()));
         assert_eq!(*warp, warp_before);
         assert_eq!(*addrs, addrs_before);
     }
@@ -1518,10 +1576,10 @@ mod tests {
     fn binit_expects_the_active_path_and_is_one_write_of_the_pair() {
         // spec/BARRIERS.md §3; spec/RACES.md §2.
         let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5]);
-        let step = warp.eval(&addrs).unwrap();
+        let step = warp.eval(&addrs, &Signals::new()).unwrap();
         let all: Vec<usize> = (0..THREADS_PER_WARP).collect();
         assert_eq!(step.accesses(), [Access { thread_ids: all, address: SCRATCHPAD_BASE, size: 8, kind: AccessKind::Store }]);
-        warp.commit(step, &mut addrs);
+        warp.commit(step, &mut addrs, &mut Signals::new());
 
         assert_eq!(pair(&addrs), (mask(|_| true), 0));
         assert_eq!(addrs.barrier(SCRATCHPAD_BASE).map(|b| b.owner), Some(0));
@@ -1533,14 +1591,14 @@ mod tests {
         // spec/BARRIERS.md §4, §6.4, §6.5: the path continues, and a second
         // bsync without a binit is illegal.
         let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, BSYNC_0_X5, BSYNC_0_X5]);
-        warp.step(&mut addrs).unwrap();
-        let step = warp.eval(&addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
+        let step = warp.eval(&addrs, &Signals::new()).unwrap();
         let all: Vec<usize> = (0..THREADS_PER_WARP).collect();
         assert_eq!(step.accesses(), [
             Access { thread_ids: all.clone(), address: SCRATCHPAD_BASE, size: 8, kind: AccessKind::Load },
             Access { thread_ids: all, address: SCRATCHPAD_BASE + 4, size: 4, kind: AccessKind::Store },
         ]);
-        warp.commit(step, &mut addrs);
+        warp.commit(step, &mut addrs, &mut Signals::new());
 
         assert_eq!(pair(&addrs), (mask(|_| true), mask(|_| true)));
         assert_eq!(active(&warp), (0, 8));
@@ -1557,19 +1615,19 @@ mod tests {
         // arrive one instruction later and release them
         // (spec/BARRIERS.md §4; spec/EXECUTION-MODEL.md §2).
         let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, BEQ_X6_X0_8, ADDI_X7_X0_1, BSYNC_0_X5]);
-        warp.step(&mut addrs).unwrap();
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert_eq!(active(&warp), (0, 12));
         assert_eq!(paused(&warp), [(1, 8)]);
 
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert_eq!(active(&warp), (1, 8));
         assert_eq!(paused(&warp), []);
         assert_eq!(blocked(&warp), [(0, 16)]);
         assert_eq!(pair(&addrs), (mask(|_| true), mask(|t| t % 2 == 0)));
 
-        warp.step(&mut addrs).unwrap();
-        warp.step(&mut addrs).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
+        warp.step(&mut addrs, &mut Signals::new()).unwrap();
         assert_eq!(active(&warp), (0, 16));
         assert_eq!(warp.all_paths().count(), 1);
         let ids: Vec<usize> = warp.active_path().threads().map(|t| t.thread_id).collect();
@@ -1586,7 +1644,7 @@ mod tests {
         // odd ones would release them from the bsync at 8.
         let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, BEQ_X6_X0_8, BSYNC_0_X5, BSYNC_0_X5]);
         for _ in 0..3 {
-            warp.step(&mut addrs).unwrap();
+            warp.step(&mut addrs, &mut Signals::new()).unwrap();
         }
         assert_eq!(active(&warp), (1, 8));
         assert_eq!(blocked(&warp), [(0, 16)]);
@@ -1602,7 +1660,7 @@ mod tests {
         // barrier, and the odd ones on the second, which expects every thread.
         let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, BINIT_8_X5, BEQ_X6_X0_8, BSYNC_8_X5, BSYNC_0_X5]);
         for _ in 0..4 {
-            warp.step(&mut addrs).unwrap();
+            warp.step(&mut addrs, &mut Signals::new()).unwrap();
         }
         assert_eq!(active(&warp), (1, 12));
         assert_eq!(paused(&warp), []);
@@ -1659,8 +1717,130 @@ mod tests {
         ];
         for (instruction, expected) in cases {
             let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, instruction]);
-            warp.step(&mut addrs).unwrap();
+            warp.step(&mut addrs, &mut Signals::new()).unwrap();
             assert_step_illegal(&mut warp, &mut addrs, expected);
         }
+    }
+
+    // Signals (spec/ISA.md §4, spec/RACES.md §3.1).
+    const SIG_X5: u32 = 0x0002D00B; // sig x5
+    const WAIT_X5_X6: u32 = 0x0062905B; // wait x5, x6
+
+    /// A warp whose thread `tid` holds `x5(tid)` and `x6(tid)`.
+    fn warp_with_x5_x6(x5: impl Fn(usize) -> u32, x6: impl Fn(usize) -> u32) -> Warp {
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            t.xregs.write(5, x5(t.thread_id));
+            t.xregs.write(6, x6(t.thread_id));
+        }
+        warp
+    }
+
+    #[test]
+    fn signal_words_decode_as_written() {
+        assert_eq!(control_unit::decode(SIG_X5), Some(Instruction::Sig { rs1: 5 }));
+        assert_eq!(control_unit::decode(WAIT_X5_X6), Some(Instruction::Wait { rs1: 5, rs2: 6 }));
+    }
+
+    #[test]
+    fn a_sig_adds_one_for_the_whole_path() {
+        let mut addrs = rom_of(&[SIG_X5, SIG_X5]);
+        let mut signals = Signals::new();
+        let mut warp = warp_with_x5_x6(|_| 3, |_| 0);
+        for count in 1..=2 {
+            warp.step(&mut addrs, &mut signals).unwrap();
+            assert_eq!(signals.count(3), count);
+        }
+        assert_eq!(warp.active_path().pc(), 8);
+        assert_eq!(warp.active_path().size(), THREADS_PER_WARP);
+    }
+
+    #[test]
+    fn a_wait_below_its_target_leaves_the_warp_waiting_after_it() {
+        let mut addrs = rom_of(&[WAIT_X5_X6, SIG_X5]);
+        let mut signals = Signals::new();
+        let mut warp = warp_with_x5_x6(|_| 3, |_| 1);
+        warp.step(&mut addrs, &mut signals).unwrap();
+        assert!(warp.is_waiting(&signals));
+        assert_eq!(warp.active_path().pc(), 4);
+
+        // Another warp's sig ends the wait, and the next turn forgets it.
+        signals.commit_sig(3);
+        assert!(!warp.is_waiting(&signals));
+        warp.step(&mut addrs, &mut signals).unwrap();
+        assert_eq!(warp.waiting, None);
+        assert_eq!(signals.count(3), 2);
+    }
+
+    #[test]
+    fn a_wait_at_its_target_continues_at_once() {
+        let mut addrs = rom_of(&[WAIT_X5_X6]);
+        let mut signals = Signals::new();
+        signals.commit_sig(3);
+        let mut warp = warp_with_x5_x6(|_| 3, |_| 1);
+        warp.step(&mut addrs, &mut signals).unwrap();
+        assert_eq!(warp.waiting, None);
+        assert_eq!(warp.active_path().pc(), 4);
+    }
+
+    #[test]
+    #[should_panic(expected = "a warp that waits takes no turn")]
+    fn a_waiting_warp_panics_if_it_is_given_a_turn() {
+        let mut addrs = rom_of(&[WAIT_X5_X6, SIG_X5]);
+        let mut signals = Signals::new();
+        let mut warp = warp_with_x5_x6(|_| 3, |_| 1);
+        warp.step(&mut addrs, &mut signals).unwrap();
+        let _ = warp.step(&mut addrs, &mut signals);
+    }
+
+    #[test]
+    fn an_illegal_sig_or_wait_changes_nothing() {
+        use crate::geometry::{SIGNALS_PER_MACHINE, SIGNAL_COUNT_BITS};
+        const NO_SIGNAL: u32 = SIGNALS_PER_MACHINE as u32;
+        type Operand = fn(usize) -> u32;
+        let last: Operand = |tid| (tid == LAST) as u32;
+        let cases: [(u32, Operand, Operand, Illegal); 5] = [
+            (SIG_X5, last, |_| 0, Illegal::NonUniformOperand),
+            (WAIT_X5_X6, |_| 0, last, Illegal::NonUniformOperand),
+            (SIG_X5, |_| NO_SIGNAL, |_| 0, Illegal::NoSuchSignal),
+            (WAIT_X5_X6, |_| NO_SIGNAL, |_| 0, Illegal::NoSuchSignal),
+            (WAIT_X5_X6, |_| 0, |_| u32::MAX, Illegal::UnreachableTarget),
+        ];
+        for (instruction, x5, x6, expected) in cases {
+            if expected == Illegal::NonUniformOperand && THREADS_PER_WARP < 2 {
+                continue;
+            }
+            if expected == Illegal::UnreachableTarget && SIGNAL_COUNT_BITS == 32 {
+                continue;
+            }
+            let mut addrs = rom_of(&[instruction]);
+            let mut signals = Signals::new();
+            let mut warp = warp_with_x5_x6(x5, x6);
+            let before = warp.clone();
+            assert_eq!(warp.step(&mut addrs, &mut signals), Err(expected.into()), "{instruction:08x}");
+            assert_eq!(warp, before);
+            assert_eq!(signals, Signals::new());
+        }
+
+        // The registers are read before the operands are compared.
+        for instruction in [SIG_X5, WAIT_X5_X6] {
+            let mut addrs = rom_of(&[instruction]);
+            let mut warp = Warp::new(0);
+            let unwritten = Err(Illegal::UnwrittenRegister.with_culprit(0));
+            assert_eq!(warp.step(&mut addrs, &mut Signals::new()), unwritten, "{instruction:08x}");
+        }
+    }
+
+    #[test]
+    fn a_sig_past_the_top_of_its_count_is_illegal() {
+        let mut addrs = rom_of(&[SIG_X5]);
+        let mut signals = Signals::new();
+        for _ in 0..crate::signals::SIGNAL_COUNT_MAX {
+            signals.commit_sig(3);
+        }
+        let at_top = signals.clone();
+        let mut warp = warp_with_x5_x6(|_| 3, |_| 0);
+        assert_eq!(warp.step(&mut addrs, &mut signals), Err(Illegal::SignalCountOverflow.into()));
+        assert_eq!(signals, at_top);
     }
 }

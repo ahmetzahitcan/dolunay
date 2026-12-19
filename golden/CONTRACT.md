@@ -185,7 +185,7 @@ detail, stop and ask for that detail to be written into this file *first*.
 | Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path | What kernels can express | `spec/` |
 | Output descriptor: format, tolerance metric for floats (ULP, absolute, relative), NaN and signed zero | What "same output" means | the kernel corpus |
 | DMA: the instructions and their rules (not MMIO, §2), drafted in `spec/MEMORY.md`; until it is approved, the parts of `spec/RACES.md` about transfers rest on that draft | What kernels can move between the memories; which accesses race | `spec/MEMORY.md` |
-| Signals: how many IDs, the width of a count, and the counts' line in the observation | What kernels can express; what G2 compares | `spec/RACES.md` §6.1 |
+| Signals: how many IDs and the width of a count (provisionally 32 and 16 bits), whether a count wraps, and the counts' line in the observation | What kernels can express; what G2 compares | `spec/RACES.md` §6.1 |
 | How the timing CSRs (`cycle`, `time`, `instret`, the HPM counters) work in this variant | What kernels can measure on the machine | `spec/` |
 | The memory map and the initial PC | Where code and data live; where every thread starts | `spec/` |
 

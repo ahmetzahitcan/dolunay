@@ -1,14 +1,16 @@
 use std::array;
 
 use crate::{
-    address_space::AddressSpace, geometry::WARPS_PER_MACHINE, illegal::Violation, inspector::Inspector,
-    schedule::Schedule, warp::{thread_mask, Warp},
+    address_space::AddressSpace, geometry::WARPS_PER_MACHINE, illegal::{Illegal, Violation}, inspector::Inspector,
+    schedule::Schedule, signals::Signals, warp::{thread_mask, Step, Warp},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
     warps: [Warp; WARPS_PER_MACHINE],
     address_space: AddressSpace,
+    /// The count of each signal (spec/RACES.md §3.1).
+    signals: Signals,
     /// How many more instructions each warp may execute, by warp ID
     /// (spec/RACES.md §5.4).
     budgets: [u64; WARPS_PER_MACHINE],
@@ -36,6 +38,7 @@ impl Machine {
         Self {
             warps: array::from_fn(Warp::new),
             address_space,
+            signals: Signals::new(),
             budgets: [budget; WARPS_PER_MACHINE],
         }
     }
@@ -51,6 +54,10 @@ impl Machine {
 
     pub(crate) fn address_space(&self) -> &AddressSpace {
         &self.address_space
+    }
+
+    pub(crate) fn signals(&self) -> &Signals {
+        &self.signals
     }
 
     /// Tests use it to give threads different state; the machine has no
@@ -85,20 +92,46 @@ impl Machine {
     }
 
     /// The IDs of the warps that can take a turn, ascending: those that have
-    /// neither executed `wdone` nor run out of their budget.
+    /// not executed `wdone`, do not wait, and have not run out of their
+    /// budget.
     fn runnable(&self) -> Vec<usize> {
-        (0..WARPS_PER_MACHINE).filter(|&wid| !self.warps[wid].is_done() && self.budgets[wid] > 0).collect()
+        let can_run = |warp: &Warp| !warp.is_done() && !warp.is_waiting(&self.signals);
+        (0..WARPS_PER_MACHINE).filter(|&wid| can_run(&self.warps[wid]) && self.budgets[wid] > 0).collect()
+    }
+
+    /// Whether `step`, of warp `warp_id`, is a `wait` or a `wdone` after which
+    /// every warp that has not executed `wdone` waits. No warp could then
+    /// send the `sig` any of them waits for, so the instruction is illegal
+    /// (spec/RACES.md §5.3). A warp out of its budget does not wait: it might
+    /// still have sent one, and the run ends as `timeout`.
+    fn deadlocks(&self, warp_id: usize, step: &Step) -> bool {
+        let mut others = self.warps.iter().filter(|w| w.warp_id != warp_id && !w.is_done());
+        if step.starts_wait() {
+            others.all(|w| w.is_waiting(&self.signals))
+        } else if step.finishes() {
+            // With no warp left, the run ends as `all-wdone`.
+            let mut any = false;
+            others.all(|w| {
+                any = true;
+                w.is_waiting(&self.signals)
+            }) && any
+        } else {
+            false
+        }
     }
 
     /// Executes one instruction of warp `warp_id`. An illegal one changes
     /// nothing, and is returned as the `Outcome::Illegal` that ends the run.
     fn turn(&mut self, warp_id: usize) -> Result<(), Outcome> {
-        let warp = &mut self.warps[warp_id];
-        let step = warp.eval(&self.address_space).map_err(|violation| {
-            let path = warp.active_path();
-            Outcome::Illegal { warp_id, threads: thread_mask(path), pc: path.pc(), violation }
-        })?;
-        warp.commit(step, &mut self.address_space);
+        let warp = &self.warps[warp_id];
+        let step = warp
+            .eval(&self.address_space, &self.signals)
+            .and_then(|step| if self.deadlocks(warp_id, &step) { Err(Illegal::EveryWarpWaiting.into()) } else { Ok(step) })
+            .map_err(|violation| {
+                let path = warp.active_path();
+                Outcome::Illegal { warp_id, threads: thread_mask(path), pc: path.pc(), violation }
+            })?;
+        self.warps[warp_id].commit(step, &mut self.address_space, &mut self.signals);
         self.budgets[warp_id] -= 1;
         Ok(())
     }
@@ -334,6 +367,146 @@ mod tests {
         for (outcome, end) in [machine.clone().run(&mut LowestFirst), machine.run(&mut HighestFirst)] {
             assert_eq!(outcome, Outcome::AllWdone);
             assert!(end.close().unwrap() == reference);
+        }
+    }
+
+    // Signals (spec/RACES.md §3.1). `x6` holds the ID and `x7` the target.
+    const LI_X6_5: u32 = 0x00500313; // addi x6, x0, 5
+    const LI_X7_1: u32 = 0x00100393; // addi x7, x0, 1
+    const SIG_X6: u32 = 0x0003500B; // sig x6
+    const WAIT_X6_X7: u32 = 0x0073105B; // wait x6, x7
+
+    /// Warp 0 sends signal 5 once; every other warp waits for it.
+    const ONE_SIG: [u32; 8] =
+        [CSRR_X5_XWARPID, LI_X6_5, BNE_X5_X0_12, SIG_X6, WDONE, LI_X7_1, WAIT_X6_X7, WDONE];
+
+    #[test]
+    fn signal_words_decode_as_written() {
+        assert_eq!(decode(LI_X6_5), Some(Instruction::Addi { rd: 6, rs1: 0, imm: 5 }));
+        assert_eq!(decode(LI_X7_1), Some(Instruction::Addi { rd: 7, rs1: 0, imm: 1 }));
+        assert_eq!(decode(SIG_X6), Some(Instruction::Sig { rs1: 6 }));
+        assert_eq!(decode(WAIT_X6_X7), Some(Instruction::Wait { rs1: 6, rs2: 7 }));
+    }
+
+    #[test]
+    fn a_waiting_warp_takes_no_turn_until_the_sig_it_waits_for() {
+        let mut machine = Machine::new(rom_of(&ONE_SIG), BUDGET);
+        // Warp 1 reaches its wait first, and waits after it.
+        for _ in 0..5 {
+            machine.turn(1).unwrap();
+        }
+        assert_eq!(pc_of(&machine, 1), 28);
+        assert!(!machine.runnable().contains(&1));
+        let budget = machine.budgets[1];
+
+        for _ in 0..4 {
+            machine.turn(0).unwrap();
+        }
+        assert_eq!(machine.signals.count(5), 1);
+        assert!(machine.runnable().contains(&1));
+        assert_eq!(machine.budgets[1], budget);
+    }
+
+    #[test]
+    fn a_sig_ends_the_wait_whichever_comes_first() {
+        let machine = Machine::new(rom_of(&ONE_SIG), BUDGET);
+        let (outcome, reference) = machine.clone().run(&mut RoundRobin::new());
+        assert_eq!(outcome, Outcome::AllWdone);
+        assert_eq!(reference.signal_count(5), 1);
+        let reference = reference.close().unwrap();
+        // LowestFirst sends the sig before any wait; HighestFirst after all.
+        for (outcome, end) in [machine.clone().run(&mut LowestFirst), machine.run(&mut HighestFirst)] {
+            assert_eq!(outcome, Outcome::AllWdone);
+            assert!(end.close().unwrap() == reference);
+        }
+    }
+
+    #[test]
+    fn a_producer_and_its_consumers_take_turns_through_two_signals() {
+        // The example of spec/RACES.md §3.1: warp 0 produces, the others
+        // consume, for ROUNDS rounds. x8 is each warp's target and x9 its
+        // rounds left.
+        const ROUNDS: u32 = 3;
+        let consumers = WARPS_PER_MACHINE as u32 - 1;
+        let addi = |rd: u32, rs1: u32, imm: i32| (imm as u32 & 0xFFF) << 20 | rs1 << 15 | rd << 7 | 0x13;
+        let bne_x9_x0_back_16: u32 = 0xFE0498E3;
+        assert_eq!(decode(bne_x9_x0_back_16), Some(Instruction::Bne { rs1: 9, rs2: 0, imm: -16i32 as u32 }));
+        let bne_x5_x0_28: u32 = 0x00029E63;
+        assert_eq!(decode(bne_x5_x0_28), Some(Instruction::Bne { rs1: 5, rs2: 0, imm: 28 }));
+        let sig = |rs1: u32| rs1 << 15 | 0x500B;
+        let wait = |rs1: u32, rs2: u32| rs2 << 20 | rs1 << 15 | 0x105B;
+        let machine = Machine::new(rom_of(&[
+            CSRR_X5_XWARPID,
+            addi(6, 0, 5), // signal 5: the buffer is full
+            addi(7, 0, 6), // signal 6: a consumer has used it
+            addi(8, 0, 0),
+            addi(9, 0, ROUNDS as i32),
+            bne_x5_x0_28,
+            // The producer, at 24.
+            sig(6),
+            addi(8, 8, consumers as i32),
+            wait(7, 8),
+            addi(9, 9, -1),
+            bne_x9_x0_back_16,
+            WDONE,
+            // Each consumer, at 48.
+            addi(8, 8, 1),
+            wait(6, 8),
+            sig(7),
+            addi(9, 9, -1),
+            bne_x9_x0_back_16,
+            WDONE,
+        ]), BUDGET);
+
+        let (outcome, reference) = machine.clone().run(&mut RoundRobin::new());
+        assert_eq!(outcome, Outcome::AllWdone);
+        assert_eq!(reference.signal_count(5), ROUNDS);
+        assert_eq!(reference.signal_count(6), ROUNDS * consumers);
+        let reference = reference.close().unwrap();
+        for (outcome, end) in [machine.clone().run(&mut LowestFirst), machine.run(&mut HighestFirst)] {
+            assert_eq!(outcome, Outcome::AllWdone);
+            assert!(end.close().unwrap() == reference);
+        }
+    }
+
+    #[test]
+    fn the_wait_that_leaves_every_warp_waiting_is_illegal() {
+        // Every warp waits for a sig that no warp sends.
+        let machine = Machine::new(rom_of(&[LI_X6_5, LI_X7_1, WAIT_X6_X7, WDONE]), BUDGET);
+        let mut before = machine.clone();
+        for _ in 0..2 {
+            before.step_all().unwrap();
+        }
+        for wid in 0..WARPS_PER_MACHINE - 1 {
+            before.turn(wid).unwrap();
+        }
+        let (outcome, end) = machine.run(&mut RoundRobin::new());
+
+        let violation = Illegal::EveryWarpWaiting.into();
+        assert_eq!(outcome, Outcome::Illegal { warp_id: WARPS_PER_MACHINE - 1, threads: ALL_THREADS, pc: 8, violation });
+        assert_eq!(end.close(), Some(before));
+    }
+
+    #[test]
+    fn the_wdone_that_leaves_only_waiting_warps_is_illegal() {
+        // Warp 0 finishes without the sig the others wait for. HighestFirst
+        // runs it last, so its wdone is what completes the deadlock.
+        let program = [CSRR_X5_XWARPID, BNE_X5_X0_12, WDONE, NOP, LI_X6_5, LI_X7_1, WAIT_X6_X7, WDONE];
+        let (outcome, end) = Machine::new(rom_of(&program), BUDGET).run(&mut HighestFirst);
+
+        let violation = Illegal::EveryWarpWaiting.into();
+        assert_eq!(outcome, Outcome::Illegal { warp_id: 0, threads: ALL_THREADS, pc: 8, violation });
+        assert!(!end.close().unwrap().warps[0].is_done());
+    }
+
+    #[test]
+    fn a_wait_with_a_warp_out_of_budget_is_a_timeout_not_a_deadlock() {
+        // Warp 0 spins; it might still have sent the sig the others wait for.
+        let program = [CSRR_X5_XWARPID, BNE_X5_X0_12, J_SELF, NOP, LI_X6_5, LI_X7_1, WAIT_X6_X7, WDONE];
+        let machine = Machine::new(rom_of(&program), BUDGET);
+        for (outcome, end) in [machine.clone().run(&mut LowestFirst), machine.run(&mut HighestFirst)] {
+            assert_eq!(outcome, Outcome::Timeout);
+            assert_eq!(end.close().unwrap().budgets[0], 0);
         }
     }
 

@@ -53,6 +53,13 @@ impl Inspector {
             Err(e) => panic!("Error in inspector! {e:?}"),
         }
     }
+
+    /// The count of signal `id` (spec/RACES.md §3.1).
+    ///
+    /// Panics: if there is no such signal.
+    pub fn signal_count(&self, id: usize) -> u32 {
+        self.machine.signals().count(id)
+    }
 }
 
 #[derive(Debug, Clone)]

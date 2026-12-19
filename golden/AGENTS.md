@@ -147,8 +147,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     after the `bsync` that blocked it. The timing CSRs are `todo!()`,
     because the spec leaves them TBD; `fence` does nothing. The warp-level
     atomics (`wamo.<op>`) and `xrank` are in: an atomic is one access for the
-    active path, listing every thread's ID. `sig` and `wait` are decoded, and
-    `todo!()` until signals are written. After a split, the part
+    active path, listing every thread's ID. `sig` and `wait` are in: each executes
+    once for the active path, and a `wait` below its target leaves the warp
+    waiting after it (`Warp::is_waiting`). After a split, the part
     holding the path's leader (its thread with the lowest ID) stays active,
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).
@@ -160,11 +161,16 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     is unmapped. It records which pairs hold a barrier, and whose, to
     detect the illegal acts of `spec/BARRIERS.md` §2; `read` sees barrier
     words, as an observer outside the machine does, and `load` does not.
-  - `src/machine.rs`: a `Machine` owns the warps, the address space and each
-    warp's instruction budget, which the caller must give: there is no
+  - `src/signals.rs`: `Signals`, the count of each signal ID, which `sig`
+    adds one to and `wait` compares with its target (`spec/RACES.md` §3.1). A
+    count does not wrap; the file's header says what changes if it must.
+  - `src/machine.rs`: a `Machine` owns the warps, the address space, the
+    signals and each warp's instruction budget, which the caller must give: there is no
     default. `Machine::run` gives turns to the warps a `Schedule` picks, among
-    those that have neither executed `wdone` nor run out of budget, until the
-    run ends, and returns an `Outcome` (`AllWdone`, `Timeout` or `Illegal`)
+    those that have not executed `wdone`, do not wait and have not run out of
+    budget, until the run ends. A `wait` or `wdone` after which every warp
+    left would wait is refused as a deadlock (`Machine::deadlocks`,
+    `spec/RACES.md` §5.3). `run` returns an `Outcome` (`AllWdone`, `Timeout` or `Illegal`)
     with an `Inspector` of the final state.
   - `src/schedule.rs`: the `Schedule` trait, which picks the warp that takes
     the next turn, and `RoundRobin`, the reference run's: turns in order of
@@ -181,8 +187,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     never returns them. When an instruction is illegal in several ways, the
     tests do not fix which one is reported.
   - `src/geometry.rs`: the one place geometry is defined (§4): threads per
-    warp (32, `CONTRACT.md` §2); warps per machine and the initial PC, at
-    placeholder values.
+    warp (32, `CONTRACT.md` §2); warps per machine, the initial PC, the
+    number of signal IDs and the width of a signal's count, at placeholder
+    values.
 
   The previous designs' code is in git history (the Zig one up to the commit
   that replaced it, the Renode-hosted one under the tag `archive/renode`); do
@@ -190,15 +197,15 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
 - The custom instructions are `yield`, `wdone`, `binit`, `bsync`, `sig`,
   `wait` and the `wamo.<op>` atomics (`spec/ISA.md` §4), all specified
   (`spec/BARRIERS.md`, `spec/RACES.md` §3.1, `spec/ATOMICS.md` §1.1); all
-  but `sig` and `wait` are implemented. The CSV has no rows for the
+  are implemented. The CSV has no rows for the
   atomics, `sig` or `wait` (`FINDINGS.md` F10). The DMA instructions are drafted in
   `spec/MEMORY.md` §4.
 - Warps run in any interleaving (`spec/RACES.md`). `RoundRobin`
   is the model's own choice of interleaving, which the spec
   allows (`spec/RACES.md` §5.2). Not implemented yet: detecting races and
   broken splits between warps (vector clocks, `spec/RACES.md` §5.2);
-  ending the run as `illegal` when an instruction deadlocks a warp
-  (`CONTRACT.md` §1, guarantee 2); and running other interleavings as a
+  the deadlocks of waits for transfers (`CONTRACT.md` §1, guarantee 2), which
+  arrive with DMA; and running other interleavings as a
   sanity check (`spec/RACES.md` §5.2).
 - How to build is in [`README.md`](README.md#building-and-running). The tests
   check that SoftFloat is linked with its RISC-V specialization and keeps its

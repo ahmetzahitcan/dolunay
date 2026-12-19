@@ -62,6 +62,17 @@ pub enum Illegal {
     /// A `bsync` that releases paths blocked at a different `bsync`
     /// instruction (spec/EXECUTION-MODEL.md §2).
     ReleaseAtDifferentInstructions,
+    /// A `sig` or `wait` on an ID that does not exist (spec/RACES.md §3.1).
+    NoSuchSignal,
+    /// A `sig` on a count that is already at its top (spec/RACES.md §3.1).
+    SignalCountOverflow,
+    /// A `wait` for a target above the top of a count, which the count can
+    /// never reach (spec/RACES.md §3.1).
+    UnreachableTarget,
+    /// A `wait` or `wdone` after which every warp that has not executed
+    /// `wdone` is waiting, so none could execute again: a deadlock
+    /// (spec/RACES.md §5.3).
+    EveryWarpWaiting,
 }
 
 /// An illegal act as the observation reports it (CONTRACT.md §4): the rule
@@ -87,6 +98,8 @@ impl Illegal {
             // warp's other paths.
             FetchFromScratchpad | NonUniformOperand | PartialWdone | NoBarrier
             | BlockWithNoPausedPath | ReleaseAtDifferentInstructions => false,
+            // Acts on the machine's signals, once for the path.
+            NoSuchSignal | SignalCountOverflow | UnreachableTarget | EveryWarpWaiting => false,
             // A thread's own access, or the path's single access for an
             // atomic, `binit`, `bsync` or `jal`.
             UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | BarrierRead

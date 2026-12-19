@@ -13,4 +13,5 @@ pub mod warp;
 pub mod path;
 pub mod machine;
 pub mod schedule;
+pub mod signals;
 pub mod inspector;
