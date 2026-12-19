@@ -1,9 +1,9 @@
 use crate::address_space::{Access, AccessKind, AddressSpace, AtomicOp, BarrierWrite, Region, Store};
 use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
-use crate::illegal::Illegal;
+use crate::illegal::{Illegal, Violation};
 use crate::path::{Path, Split};
-use crate::thread::{CsrContext, Effect, LoadStore, Thread};
+use crate::thread::{self, CsrContext, Effect, LoadStore, Thread};
 
 // A barrier holds each set of threads as a mask in one word, bit t for thread
 // t (spec/BARRIERS.md §1, §6.6).
@@ -12,6 +12,16 @@ const _: () = assert!(THREADS_PER_WARP <= 32, "a barrier's masks are one word ea
 /// The threads of `path` as a barrier's mask (spec/BARRIERS.md §1).
 pub(crate) fn thread_mask(path: &Path) -> u32 {
     path.threads().fold(0, |mask, t| mask | 1 << t.thread_id)
+}
+
+/// The value every thread supplies to an instruction that executes once for the
+/// active path, given each thread's (spec/ATOMICS.md §1).
+fn uniform_operand(values: &[u32]) -> Result<u32, Illegal> {
+    let first = values[0];
+    if values.iter().any(|&v| v != first) {
+        return Err(Illegal::NonUniformOperand);
+    }
+    Ok(first)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,7 +229,7 @@ impl Step {
 impl Warp {
     /// Executes one instruction of the active path. The address space is the
     /// machine's, shared by every warp, so it is passed in, not owned.
-    pub fn step(&mut self, address_space: &mut AddressSpace) -> Result<(), Illegal> {
+    pub fn step(&mut self, address_space: &mut AddressSpace) -> Result<(), Violation> {
         let step = self.eval(address_space)?;
         self.commit(step, address_space);
         Ok(())
@@ -227,19 +237,31 @@ impl Warp {
 
     /// Computes what the next instruction of the active path does, or the
     /// illegal act it commits, from the warp and `address_space` as they are.
-    pub fn eval(&self, address_space: &AddressSpace) -> Result<Step, Illegal> {
+    ///
+    /// Each thread is evaluated in full before the next, in order of ID, so
+    /// the first one that fails is the first offender (CONTRACT.md §4).
+    pub fn eval(&self, address_space: &AddressSpace) -> Result<Step, Violation> {
         assert!(!self.done, "a warp that has executed wdone takes no more turns");
         let path = self.active_path();
         let pc = path.pc();
         let fall_through = path.pc_plus(4).expect("an aligned PC plus 4 is aligned");
 
         let instruction = control_unit::decode(address_space.fetch(pc)?).ok_or(Illegal::IllegalInstruction)?;
+        // What is illegal whichever thread executes it is never a thread's
+        // fault, so it is checked here and not while evaluating a thread.
+        thread::check_instruction(instruction)?;
 
         let mut effects = Vec::with_capacity(path.size());
         let mut accesses = Vec::new();
         let mut stores = Vec::new();
         let mut barrier_write = None;
         let mut control = None;
+
+        // Names `t` in what evaluating it finds illegal.
+        let by = |t: &Thread| {
+            let thread_id = t.thread_id;
+            move |rule: Illegal| rule.with_culprit(thread_id)
+        };
 
         // Every thread goes to `pc`, and the path stays whole.
         let uniform = |pc| path.eval_split(|_| pc);
@@ -252,17 +274,15 @@ impl Warp {
             Bge { imm, .. } |
             Bltu { imm, .. } |
             Bgeu { imm, .. } => {
-                let mut taken = [false; THREADS_PER_WARP];
+                let mut targets = [fall_through; THREADS_PER_WARP];
                 for t in path.threads() {
-                    taken[t.thread_id] = t.eval_branch(instruction)?;
+                    // The target is checked only for a thread that takes the
+                    // branch.
+                    if t.eval_branch(instruction).map_err(by(t))? {
+                        targets[t.thread_id] = path.pc_plus(imm).map_err(by(t))?;
+                    }
                 }
-                // The target is checked only if some thread takes the branch.
-                let target = if path.threads().any(|t| taken[t.thread_id]) {
-                    path.pc_plus(imm)?
-                } else {
-                    fall_through
-                };
-                path.eval_split(|t| if taken[t.thread_id] { target } else { fall_through })
+                path.eval_split(|t| targets[t.thread_id])
             },
             Jal { rd, imm } => {
                 let target = path.pc_plus(imm)?;
@@ -274,7 +294,7 @@ impl Warp {
             Jalr { rd, .. } => {
                 let mut targets = [0; THREADS_PER_WARP];
                 for t in path.threads() {
-                    targets[t.thread_id] = t.eval_jalr(instruction)?;
+                    targets[t.thread_id] = t.eval_jalr(instruction).map_err(by(t))?;
                     effects.push((t.thread_id, vec![Effect::WriteX { rd, value: fall_through }]));
                 }
                 path.eval_split(|t| targets[t.thread_id])
@@ -282,28 +302,25 @@ impl Warp {
 
             Lw { .. } | Flw { .. } | Lb { .. } | Lh { .. } | Lbu { .. } | Lhu { .. } => {
                 for t in path.threads() {
-                    let load = t.new_load_store(instruction)?;
+                    let load = t.new_load_store(instruction).map_err(by(t))?;
                     accesses.push(load.access(t.thread_id));
-                    effects.push((t.thread_id, vec![t.eval_load(load, address_space)?]));
+                    effects.push((t.thread_id, vec![t.eval_load(load, address_space).map_err(by(t))?]));
                 }
                 uniform(fall_through)
             },
 
             Sw { .. } | Fsw { .. } | Sb { .. } | Sh { .. } => {
-                // Every thread's store, and the conflicts between them, are
-                // checked before any store is evaluated against the address
-                // space.
-                let mut thread_stores: Vec<(&Thread, LoadStore)> = Vec::with_capacity(path.size());
+                let mut lower: Vec<LoadStore> = Vec::with_capacity(path.size());
                 for t in path.threads() {
-                    let store = t.new_load_store(instruction)?;
-                    if thread_stores.iter().any(|(_, s)| s.overlap(&store)) {
-                        return Err(Illegal::StoreConflict);
+                    let store = t.new_load_store(instruction).map_err(by(t))?;
+                    // The offender of a conflict is the thread whose store
+                    // overlaps one of a lower ID (CONTRACT.md §4).
+                    if lower.iter().any(|s| s.overlap(&store)) {
+                        return Err(Illegal::StoreConflict.with_culprit(t.thread_id));
                     }
-                    thread_stores.push((t, store));
-                }
-                for (t, store) in thread_stores {
                     accesses.push(store.access(t.thread_id));
-                    stores.push(t.eval_store(self.warp_id, store, address_space)?);
+                    stores.push(t.eval_store(self.warp_id, store.clone(), address_space).map_err(by(t))?);
+                    lower.push(store);
                 }
                 uniform(fall_through)
             },
@@ -311,7 +328,7 @@ impl Warp {
                 for t in path.threads() {
                     let rank = path.threads().filter(|u| u.thread_id < t.thread_id).count();
                     let context = CsrContext { warp_id: self.warp_id, leader_id: path.leader_id(), rank };
-                    effects.push((t.thread_id, t.eval_csr(instruction, context)?));
+                    effects.push((t.thread_id, t.eval_csr(instruction, context).map_err(by(t))?));
                 }
                 uniform(fall_through)
             },
@@ -323,7 +340,7 @@ impl Warp {
             Wdone => {
                 // spec/EXECUTION-MODEL.md §2, "Finishing".
                 if path.size() != THREADS_PER_WARP {
-                    return Err(Illegal::PartialWdone);
+                    return Err(Illegal::PartialWdone.into());
                 }
                 control = Some(Control::Finish);
                 uniform(fall_through)
@@ -344,22 +361,21 @@ impl Warp {
                 };
                 // One access for the whole active path (spec/ATOMICS.md §1).
                 let mut operands = Vec::with_capacity(path.size());
-                let address = path.leader().x(rs1)?;
+                let mut addresses = Vec::with_capacity(path.size());
                 for t in path.threads() {
-                    if t.x(rs1)? != address {
-                        return Err(Illegal::NonUniformOperand);
-                    }
-                    operands.push(t.x(rs2)?);
+                    addresses.push(t.x(rs1).map_err(by(t))?);
+                    operands.push(t.x(rs2).map_err(by(t))?);
                 }
+                let address = uniform_operand(&addresses)?;
                 if !address.is_multiple_of(4) {
-                    return Err(Illegal::UnalignedAccess);
+                    return Err(Illegal::UnalignedAccess.into());
                 }
                 // Only memory a store may write may be its target
                 // (spec/ATOMICS.md §1, §3).
                 match Region::of(address) {
                     Region::Scratchpad => {},
-                    Region::Rom => return Err(Illegal::StoreToRom),
-                    Region::Unmapped => return Err(Illegal::UnmappedAddress),
+                    Region::Rom => return Err(Illegal::StoreToRom.into()),
+                    Region::Unmapped => return Err(Illegal::UnmappedAddress.into()),
                 }
                 let old = address_space.load(address, 4)?;
                 let new = operands.into_iter().fold(old, |value, operand| op.apply(value, operand));
@@ -381,13 +397,14 @@ impl Warp {
             Binit { rs1, imm } | Bsync { rs1, imm } => {
                 // One access for the whole active path, at one address
                 // (spec/BARRIERS.md §1, §3).
-                let address = path.leader().x(rs1)?.wrapping_add(imm);
+                let mut addresses = Vec::with_capacity(path.size());
                 for t in path.threads() {
-                    if t.x(rs1)?.wrapping_add(imm) != address {
-                        return Err(Illegal::NonUniformOperand);
-                    }
+                    addresses.push(t.x(rs1).map_err(by(t))?.wrapping_add(imm));
                 }
+                let address = uniform_operand(&addresses)?;
+
                 AddressSpace::check_pair(address)?;
+
                 let mut thread_ids: Vec<usize> = path.threads().map(|t| t.thread_id).collect();
                 thread_ids.sort();
                 let access = |address, size, kind| Access { thread_ids: thread_ids.clone(), address, size, kind };
@@ -400,13 +417,16 @@ impl Warp {
                     // spec/BARRIERS.md §4.
                     let barrier = address_space.barrier(address).ok_or(Illegal::NoBarrier)?;
                     if barrier.owner != self.warp_id {
-                        return Err(Illegal::BarrierOfAnotherWarp);
+                        return Err(Illegal::BarrierOfAnotherWarp.into());
                     }
-                    if threads & !barrier.expected != 0 {
-                        return Err(Illegal::UnexpectedThread);
-                    }
-                    if threads & barrier.arrived != 0 {
-                        return Err(Illegal::ThreadAlreadyArrived);
+                    for t in path.threads() {
+                        let thread = 1 << t.thread_id;
+                        if thread & !barrier.expected != 0 {
+                            return Err(Illegal::UnexpectedThread.with_culprit(t.thread_id));
+                        }
+                        if thread & barrier.arrived != 0 {
+                            return Err(Illegal::ThreadAlreadyArrived.with_culprit(t.thread_id));
+                        }
                     }
                     let arrived = barrier.arrived | threads;
                     barrier_write = Some(BarrierWrite::Arrive { address, arrived });
@@ -419,11 +439,11 @@ impl Warp {
                         // waits after the `bsync` that blocked it.
                         let mut released = self.blocked_paths.iter().filter(|p| barrier.arrived & 1 << p.leader_id() != 0);
                         if released.any(|p| p.pc() != fall_through) {
-                            return Err(Illegal::ReleaseAtDifferentInstructions);
+                            return Err(Illegal::ReleaseAtDifferentInstructions.into());
                         }
                         control = Some(Control::Release { arrived: barrier.arrived });
                     } else if self.paused_paths.is_empty() {
-                        return Err(Illegal::BlockWithNoPausedPath);
+                        return Err(Illegal::BlockWithNoPausedPath.into());
                     } else {
                         control = Some(Control::Block);
                     }
@@ -435,7 +455,7 @@ impl Warp {
             // path on its own state.
             _ => {
                 for t in path.threads() {
-                    effects.push((t.thread_id, t.eval_other(pc, instruction)?));
+                    effects.push((t.thread_id, t.eval_other(pc, instruction).map_err(by(t))?));
                 }
                 uniform(fall_through)
             }
@@ -638,18 +658,19 @@ mod tests {
 
     /// Steps a warp whose threads all hold `addr(t)` in x5 and `t` in x6, and
     /// checks that the step is `expected` and changes nothing (CONTRACT.md §1,
-    /// guarantee 2).
-    fn assert_illegal_and_unchanged(instruction: u32, addr: impl Fn(usize) -> u32, expected: Illegal) {
+    /// guarantee 2). A bare `Illegal` expects no thread to be named.
+    fn assert_illegal_and_unchanged(instruction: u32, addr: impl Fn(usize) -> u32, expected: impl Into<Violation>) {
         let mut addrs = rom_with_data(&[instruction]);
         let addrs_before = addrs.clone();
         let mut warp = Warp::new(0);
         for t in warp.threads_mut() {
             t.xregs.write(5, addr(t.thread_id));
             t.xregs.write(6, t.thread_id as u32);
+            t.fregs.write(6, t.thread_id as u32);
         }
         let before = warp.clone();
 
-        assert_eq!(warp.step(&mut addrs), Err(expected));
+        assert_eq!(warp.step(&mut addrs), Err(expected.into()));
         assert_eq!(warp, before);
         assert_eq!(addrs, addrs_before);
     }
@@ -661,13 +682,13 @@ mod tests {
     #[test]
     fn an_unaligned_lw_changes_nothing() {
         let addr = |tid| DATA + 4 * tid as u32 + (tid == LAST) as u32;
-        assert_illegal_and_unchanged(LW_X6_0_X5, addr, Illegal::UnalignedAccess);
+        assert_illegal_and_unchanged(LW_X6_0_X5, addr, Illegal::UnalignedAccess.with_culprit(LAST));
     }
 
     #[test]
     fn an_unmapped_lw_changes_nothing() {
         let addr = |tid| if tid == LAST { ROM_SIZE as u32 } else { DATA + 4 * tid as u32 };
-        assert_illegal_and_unchanged(LW_X6_0_X5, addr, Illegal::UnmappedAddress);
+        assert_illegal_and_unchanged(LW_X6_0_X5, addr, Illegal::UnmappedAddress.with_culprit(LAST));
     }
 
     #[test]
@@ -727,7 +748,7 @@ mod tests {
     fn loading_an_unwritten_scratchpad_word_changes_nothing() {
         // spec/MEMORY.md §2, "Initial contents".
         let addr = |tid| SCRATCHPAD_BASE + 4 * tid as u32;
-        assert_illegal_and_unchanged(LW_X6_0_X5, addr, Illegal::UnwrittenMemory);
+        assert_illegal_and_unchanged(LW_X6_0_X5, addr, Illegal::UnwrittenMemory.with_culprit(0));
     }
 
     #[test]
@@ -742,7 +763,7 @@ mod tests {
         }
         warp.step(&mut addrs).unwrap();
         assert_eq!(warp.active_path().pc(), SCRATCHPAD_BASE);
-        assert_eq!(warp.step(&mut addrs), Err(Illegal::FetchFromScratchpad));
+        assert_eq!(warp.step(&mut addrs), Err(Illegal::FetchFromScratchpad.into()));
     }
 
     // Warp-level atomics, custom-2 (spec/ISA.md §4), checked against the
@@ -830,7 +851,7 @@ mod tests {
         assert_illegal_and_unchanged(WAMOADD_X7_X6_X5, |_| DATA, Illegal::StoreToRom);
         assert_illegal_and_unchanged(WAMOADD_X7_X6_X5, |_| ROM_SIZE as u32, Illegal::UnmappedAddress);
         assert_illegal_and_unchanged(WAMOADD_X7_X6_X5, |_| SCRATCHPAD_BASE, Illegal::UnwrittenMemory);
-        assert_illegal_and_unchanged(WAMOADD_X7_X8_X5, |_| SCRATCHPAD_BASE, Illegal::UnwrittenRegister);
+        assert_illegal_and_unchanged(WAMOADD_X7_X8_X5, |_| SCRATCHPAD_BASE, Illegal::UnwrittenRegister.with_culprit(0));
     }
 
     #[test]
@@ -860,7 +881,7 @@ mod tests {
     fn a_store_conflict_changes_nothing() {
         // The last thread stores to thread 0's address. Their values differ.
         let addr = |tid| SCRATCHPAD_BASE + 4 * if tid == LAST { 0 } else { tid as u32 };
-        assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::StoreConflict);
+        assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::StoreConflict.with_culprit(LAST));
     }
 
     #[test]
@@ -875,27 +896,46 @@ mod tests {
         let before = warp.clone();
 
         if THREADS_PER_WARP > 1 {
-            assert_eq!(warp.step(&mut addrs), Err(Illegal::StoreConflict));
+            assert_eq!(warp.step(&mut addrs), Err(Illegal::StoreConflict.with_culprit(1)));
             assert_eq!(warp, before);
+        }
+    }
+
+    #[test]
+    fn a_csr_access_names_a_thread_only_for_the_value_it_writes() {
+        // Only the last thread's x6 sets frm.
+        let cases = [
+            (0x00331073, Illegal::NonzeroFrm.with_culprit(LAST)), // csrrw x0, fcsr, x6
+            (0xCC031073, Illegal::ReadOnlyCsr.into()),         // csrrw x0, xwarpid, x6
+            (0x7C031073, Illegal::NoSuchCsr.into()),           // csrrw x0, 0x7C0, x6
+            (0x001013F3, Illegal::UnwrittenRegister.with_culprit(0)), // csrrw x7, fflags, x0
+        ];
+        for (instruction, expected) in cases {
+            let mut addrs = rom_of(&[instruction]);
+            let mut warp = Warp::new(0);
+            for t in warp.threads_mut() {
+                t.xregs.write(6, if t.thread_id == LAST { 1 << 5 } else { 0 });
+            }
+            assert_step_illegal(&mut warp, &mut addrs, expected);
         }
     }
 
     #[test]
     fn a_sw_to_rom_changes_nothing() {
         let addr = |tid| if tid == LAST { DATA } else { SCRATCHPAD_BASE + 4 * tid as u32 };
-        assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::StoreToRom);
+        assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::StoreToRom.with_culprit(LAST));
     }
 
     #[test]
     fn an_unaligned_sw_changes_nothing() {
         let addr = |tid| SCRATCHPAD_BASE + 4 * tid as u32 + 2 * (tid == LAST) as u32;
-        assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::UnalignedAccess);
+        assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::UnalignedAccess.with_culprit(LAST));
     }
 
     #[test]
     fn an_unmapped_sw_changes_nothing() {
         let addr = |tid| if tid == LAST { ROM_SIZE as u32 } else { SCRATCHPAD_BASE + 4 * tid as u32 };
-        assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::UnmappedAddress);
+        assert_illegal_and_unchanged(SW_X6_0_X5, addr, Illegal::UnmappedAddress.with_culprit(LAST));
     }
 
     #[test]
@@ -932,7 +972,7 @@ mod tests {
 
             if THREADS_PER_WARP > 1 {
                 let addr = |tid| SCRATCHPAD_BASE + size * if tid == LAST { 0 } else { tid as u32 };
-                assert_illegal_and_unchanged(instruction, addr, Illegal::StoreConflict);
+                assert_illegal_and_unchanged(instruction, addr, Illegal::StoreConflict.with_culprit(LAST));
             }
         }
     }
@@ -940,9 +980,9 @@ mod tests {
     #[test]
     fn illegal_subword_stores_change_nothing() {
         let rom = |tid| if tid == LAST { DATA } else { SCRATCHPAD_BASE + tid as u32 };
-        assert_illegal_and_unchanged(SB_X6_0_X5, rom, Illegal::StoreToRom);
+        assert_illegal_and_unchanged(SB_X6_0_X5, rom, Illegal::StoreToRom.with_culprit(LAST));
         let unaligned = |tid| SCRATCHPAD_BASE + 2 * tid as u32 + (tid == LAST) as u32;
-        assert_illegal_and_unchanged(SH_X6_0_X5, unaligned, Illegal::UnalignedAccess);
+        assert_illegal_and_unchanged(SH_X6_0_X5, unaligned, Illegal::UnalignedAccess.with_culprit(LAST));
     }
 
     #[test]
@@ -1015,7 +1055,7 @@ mod tests {
         }
         warp.step(&mut addrs).unwrap();
         let before = warp.clone();
-        assert_eq!(warp.step(&mut addrs), Err(Illegal::ReservedRoundingMode));
+        assert_eq!(warp.step(&mut addrs), Err(Illegal::ReservedRoundingMode.into()));
         assert_eq!(warp, before);
         assert_eq!(addrs, addrs_before);
     }
@@ -1044,7 +1084,7 @@ mod tests {
             }
             let before = warp.clone();
 
-            assert_eq!(warp.step(&mut addrs), Err(Illegal::UnwrittenRegister), "{instruction:?}");
+            assert_eq!(warp.step(&mut addrs), Err(Illegal::UnwrittenRegister.with_culprit(LAST)), "{instruction:?}");
             assert_eq!(warp, before, "{instruction:?}");
             assert_eq!(addrs, addrs_before, "{instruction:?}");
         }
@@ -1142,7 +1182,7 @@ mod tests {
         }
         warp.step(&mut addrs).unwrap();
         let before = warp.clone();
-        assert_eq!(warp.step(&mut addrs), Err(Illegal::PartialWdone));
+        assert_eq!(warp.step(&mut addrs), Err(Illegal::PartialWdone.into()));
         assert_eq!(warp, before);
     }
 
@@ -1323,7 +1363,7 @@ mod tests {
         }
         assert_eq!(addrs, addrs_before);
 
-        assert_illegal_and_unchanged(FSW_F6_0_X5, |_| SCRATCHPAD_BASE, Illegal::StoreConflict);
+        assert_illegal_and_unchanged(FSW_F6_0_X5, |_| SCRATCHPAD_BASE, Illegal::StoreConflict.with_culprit(1));
 
         let mut addrs = rom_of(&[FSW_F6_0_X5]);
         let mut warp = Warp::new(0);
@@ -1386,8 +1426,8 @@ mod tests {
 
     #[test]
     fn a_misaligned_lh_changes_nothing() {
-        assert_illegal_and_unchanged(LH_X6_0_X5, |_| DATA + 1, Illegal::UnalignedAccess);
-        assert_illegal_and_unchanged(LHU_X6_0_X5, |_| DATA + 3, Illegal::UnalignedAccess);
+        assert_illegal_and_unchanged(LH_X6_0_X5, |_| DATA + 1, Illegal::UnalignedAccess.with_culprit(0));
+        assert_illegal_and_unchanged(LHU_X6_0_X5, |_| DATA + 3, Illegal::UnalignedAccess.with_culprit(0));
     }
 
     #[test]
@@ -1395,7 +1435,11 @@ mod tests {
         // Branch: beq x0, x0, 2 (0x0000_0163), diverging bne x5, x0, 2 (0x0002_9163)
         // Jal: jal x1, 2 (0x0020_00EF)
         // Jalr: jalr x1, 2(x5) (0x0022_80E7)
-        for instr in [0x0000_0163u32, 0x0002_9163, 0x0020_00EF, 0x0022_80E7] {
+        // The offender is the first thread that goes to the target; jal sends
+        // them all, so it has none.
+        for (instr, offender) in
+            [(0x0000_0163u32, Some(0)), (0x0002_9163, Some(1)), (0x0020_00EF, None), (0x0022_80E7, Some(0))]
+        {
             let mut addrs = rom_of(&[instr]);
             let addrs_before = addrs.clone();
             let mut warp = Warp::new(0);
@@ -1406,7 +1450,7 @@ mod tests {
 
             assert_eq!(
                 warp.step(&mut addrs),
-                Err(Illegal::MisalignedInstructionAddress),
+                Err(Violation { rule: Illegal::MisalignedInstructionAddress, culprit: offender }),
                 "instr 0x{instr:08x}"
             );
             assert_eq!(warp, warp_before, "instr 0x{instr:08x}");
@@ -1463,9 +1507,9 @@ mod tests {
 
     /// Steps `warp` and checks that the step is `expected` and changes nothing
     /// (CONTRACT.md §1, guarantee 2).
-    fn assert_step_illegal(warp: &mut Warp, addrs: &mut AddressSpace, expected: Illegal) {
+    fn assert_step_illegal(warp: &mut Warp, addrs: &mut AddressSpace, expected: impl Into<Violation>) {
         let (warp_before, addrs_before) = (warp.clone(), addrs.clone());
-        assert_eq!(warp.step(addrs), Err(expected));
+        assert_eq!(warp.step(addrs), Err(expected.into()));
         assert_eq!(*warp, warp_before);
         assert_eq!(*addrs, addrs_before);
     }
@@ -1501,7 +1545,7 @@ mod tests {
         assert_eq!(pair(&addrs), (mask(|_| true), mask(|_| true)));
         assert_eq!(active(&warp), (0, 8));
         assert_eq!(warp.all_paths().count(), 1);
-        assert_step_illegal(&mut warp, &mut addrs, Illegal::ThreadAlreadyArrived);
+        assert_step_illegal(&mut warp, &mut addrs, Illegal::ThreadAlreadyArrived.with_culprit(0));
     }
 
     #[test]
@@ -1570,9 +1614,9 @@ mod tests {
         // spec/BARRIERS.md §4, step 1.
         let init = |owner, expected| BarrierWrite::Init { address: SCRATCHPAD_BASE, owner, expected };
         let cases = [
-            (None, Illegal::NoBarrier),
-            (Some(init(1, mask(|_| true))), Illegal::BarrierOfAnotherWarp),
-            (Some(init(0, mask(|t| t != LAST))), Illegal::UnexpectedThread),
+            (None, Illegal::NoBarrier.into()),
+            (Some(init(1, mask(|_| true))), Illegal::BarrierOfAnotherWarp.into()),
+            (Some(init(0, mask(|t| t != LAST))), Illegal::UnexpectedThread.with_culprit(LAST)),
         ];
         for (write, expected) in cases {
             let (mut warp, mut addrs) = barrier_warp(&[BSYNC_0_X5]);
@@ -1609,10 +1653,14 @@ mod tests {
     #[test]
     fn a_load_or_atomic_of_a_barrier_is_illegal() {
         // spec/BARRIERS.md §2: only bsync reads the pair.
-        for instruction in [LW_X6_0_X5, WAMOADD_X7_X6_X5] {
+        let cases = [
+            (LW_X6_0_X5, Illegal::BarrierRead.with_culprit(0)),
+            (WAMOADD_X7_X6_X5, Illegal::BarrierRead.into()), // one access for the path
+        ];
+        for (instruction, expected) in cases {
             let (mut warp, mut addrs) = barrier_warp(&[BINIT_0_X5, instruction]);
             warp.step(&mut addrs).unwrap();
-            assert_step_illegal(&mut warp, &mut addrs, Illegal::BarrierRead);
+            assert_step_illegal(&mut warp, &mut addrs, expected);
         }
     }
 }

@@ -55,6 +55,12 @@ fn rounding_mode(rm: u8) -> Result<u8, Error> {
     }
 }
 
+/// Whether `rm` selects a rounding mode. It depends on the instruction word
+/// alone, so it is checked once for a path, before any thread evaluates.
+pub fn check_rounding_mode(rm: u8) -> Result<(), Error> {
+    rounding_mode(rm).map(|_| ())
+}
+
 /// Runs a SoftFloat operation under rounding mode `rm`, with its flags
 /// cleared first, and returns its result with the flags it raised.
 fn call<T>(rm: u8, op: impl FnOnce() -> T) -> Result<(T, u8), Error> {

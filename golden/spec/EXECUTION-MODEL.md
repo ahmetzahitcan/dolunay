@@ -147,17 +147,15 @@ contain. So a merge is not a hidden optimisation; it changes the meaning, hence
 Finishing is per warp: `wdone` stops a warp. Apart from that, the only
 way a warp could be left without an active path is the illegal `bsync` of §2 —
 a split always activates one of its new paths, and `yield` with no paused path
-does nothing. The spec does not define "deadlock"; it only makes the misuse
-illegal.
+does nothing. The misuse is illegal, and so is every other deadlock
+([`RACES.md`](RACES.md) §5.3).
 
-The model still has to notice it. A warp with no active path that has not
-executed `wdone` holds only blocked paths, and since only the warp's own active
-path can release them, it will never run again. The model reports it as a
-stuck warp, which is illegal (`../CONTRACT.md` §1, guarantee 2, and §4):
-exact, and local to the warp. A typical cause is two paths that should meet calling
-`bsync` on different barriers. An illegal `wdone` or an illegal `bsync` is
-detected when it is executed, and the model reports it as the `illegal`
-termination.
+An illegal `wdone` or an illegal `bsync` is detected when it is executed, and
+the model reports it as the `illegal` termination, with the PC of that
+instruction (`../CONTRACT.md` §1, guarantee 2, and §4). An illegal instruction
+has no effect, so a warp is never left holding only blocked paths. A typical
+cause is two paths that should meet calling `bsync` on different barriers: the
+second one blocks with no path paused.
 
 ### 4.4 No traps
 

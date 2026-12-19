@@ -220,29 +220,28 @@ in which every node has at most one outgoing edge. A waiting warp can never
 continue exactly when following the edges from it reaches either:
 
 1. **a warp that has executed `wdone`** without issuing the transfer: that is
-   already illegal at the wait ([`MEMORY.md`](MEMORY.md) §3.3), and a warp
-   waiting on a warp that is stuck this way is stuck too; or
+   already illegal at the wait ([`MEMORY.md`](MEMORY.md) §3.3), and so is a
+   wait that reaches such a warp through other waiting warps; or
 2. **a cycle** of waiting warps: each waits for one that is itself waiting.
 
 Both are found by walking the edges from the warp that starts to wait, and
 again from the warps waiting on a warp that executes `wdone`: at most one
-step per warp. So the model reports the stuck warps **when they become
-stuck**, exactly, even while other warps still run.
+step per warp. So the model finds a deadlock **at the instruction that
+completes it**: the wait that closes a cycle, or the `wdone` of a warp another
+warp waits on. That instruction is illegal.
 
-**A stuck warp ends the run** as `illegal`, at once, even while other warps
+**A deadlock ends the run** as `illegal`, at once, even while other warps
 can still execute (maintainer). The run can no longer end as `all-wdone`, so
-continuing would only delay the report and move it away from its cause. The
-same holds for a warp left with only blocked paths
-([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.3). Whether a warp is stuck
-is the same in every interleaving (§5.1), so the termination class is too
+continuing would only delay the report and move it away from its cause. Whether
+a kernel deadlocks is the same in every interleaving (§5.1), so the termination class is too
 (`../CONTRACT.md` §1, guarantee 2).
 
 A warp waiting on a signal waits for no particular warp: any warp that can
 still run may yet send the `sig`. So it adds no edge to the graph, and the
-model can find it stuck only once no warp can run: when every warp that has
-not executed `wdone` is waiting, for a transfer or a signal, or stuck. Then
-the run ends as `illegal`, and the report names each waiting warp with its
-ID and target. If some warp has instead run out of its budget (§5.4), it
+model can find the deadlock only once no warp can run: when every warp that
+has not executed `wdone` is waiting, for a transfer or a signal. The wait or
+`wdone` that brings the machine there is illegal, and the run ends as
+`illegal`. If some warp has instead run out of its budget (§5.4), it
 might still have sent the `sig`, so the run ends as `timeout`. Signals thus
 give up the early report that handles give: a warp waiting for a `sig` no one
 will send is reported only once the rest of the machine has stopped too.
@@ -251,18 +250,18 @@ every interleaving (§5.1).
 
 What the walk cannot see is a warp that never issues the transfer because it
 runs forever, for example spinning on `j .`. A warp that **provably** never
-ends is illegal (maintainer), as a stuck warp is: which cases count as proof
+ends is illegal (maintainer), as a deadlock is: which cases count as proof
 is §6.2. Any other warp that runs forever ends as `timeout`.
 
 ### 5.4 Ending the run
 
-A run ends as soon as the model finds an illegal act or a stuck warp, in
+A run ends as soon as the model finds an illegal act, in
 whichever warp it finds it first. Each warp has an **instruction budget of
 its own**; a warp that exhausts it stops, and the others go on, so a warp
 that runs forever cannot hide another warp's illegal act. The run ends as
 `timeout` only once every warp that has not executed `wdone` has stopped. So
 `illegal` — certain — always wins over `timeout` — possible (maintainer).
-The model reports the first illegal act it finds, a stuck warp included,
+The model reports the first illegal act it finds,
 and the observation names the warp.
 
 ### 5.5 What it gains and what it forecloses

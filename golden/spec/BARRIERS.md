@@ -114,7 +114,7 @@ unwritable, so nothing can disturb that record.
 
 While a barrier waits, its blocked threads can be released only by a `bsync`
 on it. A write that ended it would strand them: the kernel could only end later
-in a stuck warp or an illegal `wdone`, far from the cause. Making the write itself
+in a deadlock or an illegal `wdone`, far from the cause. Making the write itself
 illegal reports the cause.
 
 ### 6.4 Why a release leaves the barrier spent

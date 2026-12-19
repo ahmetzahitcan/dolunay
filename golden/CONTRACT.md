@@ -1,7 +1,7 @@
 # Golden Model Contract
 
 **Status: authoritative for everything under `golden/`.** Written 2026-11-04;
-amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14 and 2026-12-16 for the redesign. History is in
+amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14, 2026-12-16, 2026-12-18 and 2026-12-19 for the redesign. History is in
 git.
 
 This file says what the golden model *is*, what it must guarantee, and what it is
@@ -70,19 +70,19 @@ holds. How the run ends (§4 `termination`) is always part of the output.
    executed `wdone` has run out of its own instruction budget
    (`spec/RACES.md` §5.4); or `illegal`, when the model detects an act the
    spec makes *illegal* (`spec/README.md`), such as `wdone` from a path that
-   does not hold the whole warp, or a **stuck warp**: one that has not
-   executed `wdone` and can never execute again — all its paths blocked,
-   waiting for a transfer that can never be issued, or waiting for a signal
-   once no warp can run (`spec/RACES.md` §5.3). The model finds a stuck warp
-   exactly.
+   does not hold the whole warp. A deadlock is an illegal act like any other:
+   an instruction that would leave some warp unable ever to execute again is
+   illegal — a `bsync` that blocks with no path paused, the wait or `wdone`
+   after which a waited-for transfer can never be issued, or the wait or
+   `wdone` after which every warp left is waiting (`spec/RACES.md` §5.3). The
+   model finds these exactly.
    An instruction that is illegal on any thread of the active path has no
    effect: the observation shows the state from before it.
    Non-termination in general is undecidable, so `timeout` is a report, not a
    verdict. A warp that provably never ends is illegal (`spec/RACES.md`
-   §6.2). `illegal` wins over `timeout`. The model names the stuck warps and
-   their threads, and never rescues a kernel that does not terminate. A
-   kernel whose paths hand off through `yield` must complete; it would be
-   stuck only under a model that does not honour `yield`, so such kernels
+   §6.2). `illegal` wins over `timeout`. The model never rescues a kernel that does not terminate. A
+   kernel whose paths hand off through `yield` must complete; it would
+   deadlock only under a model that does not honour `yield`, so such kernels
    test the model's scheduling.
 3. **The observation is the interface.** Model and RTL are compared only through
    the format in §4.
@@ -262,18 +262,27 @@ not change are its invariants:
 program       <sha256 of the loaded image>
 geometry      <warps>x<threads>
 termination   all-wdone | timeout | illegal
-illegal       warp <w> threads=0x<mask> pc=0x<hex>: <rule broken>
-illegal       warp <w> stuck: <what it waits for>
+illegal       warp <w> threads=0x<mask> pc=0x<hex> [thread=<t>]: <rule broken>
+
 thread <w>.<t> pc=0x<hex> fflags=0x<hex>
 spad          0x<addr> : <hex bytes ...>
 ```
 
-The `illegal` lines appear only with `termination illegal`. A stuck warp
-has no one instruction to blame, so its line names what it waits for; the
-`thread` lines give each thread's PC. When several warps are stuck at once,
-each has a line, in warp order. `fflags` is
+The `illegal` line appears only with `termination illegal`. A deadlock is
+reported on it like any other illegal act, at the instruction that completes
+it; the `thread` lines give each thread's PC, which shows where the other
+warps wait. `fflags` is
 per-thread state. Barrier state is in memory, so the `spad` lines show it
 (`spec/BARRIERS.md`).
+
+`threads` is every thread of the active path that executed the illegal
+instruction, and `pc` its PC. `thread` is the first offender: the lowest-ID
+thread that breaks a rule by its own registers, its own ID or the memory it
+accesses, and the line gives the rule that thread broke. For a store conflict,
+it is the lowest-ID thread whose store overlaps the store of a thread with a
+lower ID. `thread` is absent when no single thread is at fault: the instruction
+is illegal whichever thread executes it, its operands differ between threads
+where they must be the same, or the act is the path's as a whole.
 
 How an observation is compared depends on what it is compared with:
 

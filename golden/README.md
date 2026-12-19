@@ -48,12 +48,13 @@ conflicts, `yield`, `wdone`, atomics and barriers, running a machine to its end,
 
 In order; each is a small step to discuss before it is coded.
 
-1. **Name the first offender**: `eval` returns, with the rule broken, the
-   first thread that breaks it, for the `illegal` line of the observation.
-2. **Signals**: `sig`, `wait`, and stuck warps.
-3. **Later, in any order:** the observation writer (`CONTRACT.md` §4);
+1. **Signals**: `sig`, `wait`, and the deadlocks they can cause.
+2. **Later, in any order:** the observation writer (`CONTRACT.md` §4);
    SoftFloat behind an interface; the output descriptor format, and the
    request to the RTL owner.
+
+A known shortcut, not part of the contract: when an instruction is illegal in
+several ways at once, the model reports one of them, and nothing checks which.
 
 Open questions that the steps above will run into are listed in
 `CONTRACT.md` §2; memory, barrier and DMA semantics arrive as the variant

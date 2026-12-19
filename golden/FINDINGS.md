@@ -67,7 +67,7 @@ Every thread executes `data_idx = -1;` before calling `producer()` or
 has published an item, it erases the publication: consumers that have not read
 it yet, including that thread, spin on `data_idx < i` forever, and the producer
 spins on `read_cnt` waiting for them. The run never ends, and since the threads
-spin with `yield` it ends as `timeout`, not as a stuck warp. The previous variant
+spin with `yield` it ends as `timeout`, not as `illegal`. The previous variant
 probably never exposed this, because all warps start together; under the new
 spec, a schedule that starts one warp late is valid (`CONTRACT.md` §1).
 

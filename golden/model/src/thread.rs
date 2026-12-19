@@ -333,13 +333,15 @@ impl Thread {
     /// instruction that is illegal on one thread changes none (CONTRACT.md §1,
     /// guarantee 2).
     /// 
-    /// Panics: If `instruction` is one of load, store, branch, jump or warp-level types.
+    /// Panics: If `instruction` is one of load, store, branch, jump or warp-level types,
+    /// or one `check_instruction` rejects.
     pub fn eval_other(&self, pc: u32, instruction: Instruction) -> Result<Vec<Effect>, Illegal> {
         use Instruction::*;
         let x = |r| self.x(r);
         let f = |r| self.f(r);
         let to_x = |rd, value| Vec::from([Effect::WriteX { rd, value }]);
         let to_f = |rd, value| Vec::from([Effect::WriteF { rd, value }]);
+        let rounded = |r: Result<float::Output, float::Error>| r.expect("check_instruction rejects a reserved rounding mode");
         let float_to_x = |rd, r: float::Output| {
             Vec::from([Effect::WriteX { rd, value: r.value }, Effect::AccumulateFflags { flags: r.flags }])
         };
@@ -379,21 +381,21 @@ impl Thread {
             CzeroNez { rd, rs1, rs2 } => to_x(rd, if x(rs2)? != 0 { 0 } else { x(rs1)? }),
 
             // RISC-V unprivileged ISA, "F" Standard Extension (float.rs).
-            FaddS { rd, rs1, rs2, rm } => float_to_f(rd, float::add(f(rs1)?, f(rs2)?, rm)?),
-            FsubS { rd, rs1, rs2, rm } => float_to_f(rd, float::sub(f(rs1)?, f(rs2)?, rm)?),
-            FmulS { rd, rs1, rs2, rm } => float_to_f(rd, float::mul(f(rs1)?, f(rs2)?, rm)?),
-            FdivS { rd, rs1, rs2, rm } => float_to_f(rd, float::div(f(rs1)?, f(rs2)?, rm)?),
-            FsqrtS { rd, rs1, rm, .. } => float_to_f(rd, float::sqrt(f(rs1)?, rm)?),
-            FmaddS { rd, rs1, rs2, rs3, rm } => float_to_f(rd, float::mul_add(f(rs1)?, f(rs2)?, f(rs3)?, rm)?),
-            FmsubS { rd, rs1, rs2, rs3, rm } => float_to_f(rd, float::mul_sub(f(rs1)?, f(rs2)?, f(rs3)?, rm)?),
-            FnmsubS { rd, rs1, rs2, rs3, rm } => float_to_f(rd, float::neg_mul_sub(f(rs1)?, f(rs2)?, f(rs3)?, rm)?),
-            FnmaddS { rd, rs1, rs2, rs3, rm } => float_to_f(rd, float::neg_mul_add(f(rs1)?, f(rs2)?, f(rs3)?, rm)?),
+            FaddS { rd, rs1, rs2, rm } => float_to_f(rd, rounded(float::add(f(rs1)?, f(rs2)?, rm))),
+            FsubS { rd, rs1, rs2, rm } => float_to_f(rd, rounded(float::sub(f(rs1)?, f(rs2)?, rm))),
+            FmulS { rd, rs1, rs2, rm } => float_to_f(rd, rounded(float::mul(f(rs1)?, f(rs2)?, rm))),
+            FdivS { rd, rs1, rs2, rm } => float_to_f(rd, rounded(float::div(f(rs1)?, f(rs2)?, rm))),
+            FsqrtS { rd, rs1, rm, .. } => float_to_f(rd, rounded(float::sqrt(f(rs1)?, rm))),
+            FmaddS { rd, rs1, rs2, rs3, rm } => float_to_f(rd, rounded(float::mul_add(f(rs1)?, f(rs2)?, f(rs3)?, rm))),
+            FmsubS { rd, rs1, rs2, rs3, rm } => float_to_f(rd, rounded(float::mul_sub(f(rs1)?, f(rs2)?, f(rs3)?, rm))),
+            FnmsubS { rd, rs1, rs2, rs3, rm } => float_to_f(rd, rounded(float::neg_mul_sub(f(rs1)?, f(rs2)?, f(rs3)?, rm))),
+            FnmaddS { rd, rs1, rs2, rs3, rm } => float_to_f(rd, rounded(float::neg_mul_add(f(rs1)?, f(rs2)?, f(rs3)?, rm))),
             FminmaxS { rd, rs1, rs2, rm } => float_to_f(
                 rd,
                 match rm {
                     0b000 => float::min(f(rs1)?, f(rs2)?),
                     0b001 => float::max(f(rs1)?, f(rs2)?),
-                    _ => return Err(Illegal::IllegalInstruction),
+                    _ => unreachable!("check_instruction rejects {instruction:?}"),
                 },
             ),
             FsgnjS { rd, rs1, rs2, rm } => to_f(
@@ -402,7 +404,7 @@ impl Thread {
                     0b000 => float::sgnj(f(rs1)?, f(rs2)?),
                     0b001 => float::sgnjn(f(rs1)?, f(rs2)?),
                     0b010 => float::sgnjx(f(rs1)?, f(rs2)?),
-                    _ => return Err(Illegal::IllegalInstruction),
+                    _ => unreachable!("check_instruction rejects {instruction:?}"),
                 },
             ),
             FcmpS { rd, rs1, rs2, rm } => float_to_x(
@@ -411,14 +413,14 @@ impl Thread {
                     0b010 => float::eq(f(rs1)?, f(rs2)?),
                     0b001 => float::lt(f(rs1)?, f(rs2)?),
                     0b000 => float::le(f(rs1)?, f(rs2)?),
-                    _ => return Err(Illegal::IllegalInstruction),
+                    _ => unreachable!("check_instruction rejects {instruction:?}"),
                 },
             ),
             FclassS { rd, rs1, .. } => to_x(rd, float::classify(f(rs1)?)),
-            FcvtWS { rd, rs1, rm } => float_to_x(rd, float::to_i32(f(rs1)?, rm)?),
-            FcvtWuS { rd, rs1, rm } => float_to_x(rd, float::to_u32(f(rs1)?, rm)?),
-            FcvtSW { rd, rs1, rm } => float_to_f(rd, float::from_i32(x(rs1)?, rm)?),
-            FcvtSWu { rd, rs1, rm } => float_to_f(rd, float::from_u32(x(rs1)?, rm)?),
+            FcvtWS { rd, rs1, rm } => float_to_x(rd, rounded(float::to_i32(f(rs1)?, rm))),
+            FcvtWuS { rd, rs1, rm } => float_to_x(rd, rounded(float::to_u32(f(rs1)?, rm))),
+            FcvtSW { rd, rs1, rm } => float_to_f(rd, rounded(float::from_i32(x(rs1)?, rm))),
+            FcvtSWu { rd, rs1, rm } => float_to_f(rd, rounded(float::from_u32(x(rs1)?, rm))),
             FmvXW { rd, rs1, .. } => to_x(rd, f(rs1)?),
             FmvWX { rd, rs1, .. } => to_f(rd, x(rs1)?),
 
@@ -448,7 +450,8 @@ impl Thread {
 
     /// Evaluates a Zicsr instruction on this thread, without changing it.
     ///
-    /// Panics: If `instruction` is not a CSR instruction.
+    /// Panics: If `instruction` is not a CSR instruction, or is one
+    /// `check_instruction` rejects.
     pub fn eval_csr(&self, instruction: Instruction, context: CsrContext) -> Result<Vec<Effect>, Illegal> {
         use Instruction::*;
         // Whether an instruction reads and writes its CSR is Zicsr's (RISC-V
@@ -500,12 +503,53 @@ impl Thread {
             Csr::XWARPCNT => WARPS_PER_MACHINE as u32,
             Csr::XRANK => context.rank as u32,
             csr if csr.is_timing() => todo!("timing CSRs: TBD (spec/ISA.md §3)"),
-            _ => return Err(Illegal::NoSuchCsr),
+            _ => unreachable!("check_instruction rejects {csr:?}"),
         })
     }
 }
 
+/// Checks the rules that `instruction` breaks whichever thread executes it: a
+/// reserved rounding mode, a field value RISC-V assigns no instruction to, a
+/// CSR spec/ISA.md §3 does not list, and a write to a read-only CSR. They
+/// depend on the instruction word alone, so the warp checks them once for the
+/// path, before it evaluates any thread, and they are never a thread's fault
+/// (CONTRACT.md §4).
+pub fn check_instruction(instruction: Instruction) -> Result<(), Illegal> {
+    use Instruction::*;
+    match instruction {
+        FaddS { rm, .. } | FsubS { rm, .. } | FmulS { rm, .. } | FdivS { rm, .. } | FsqrtS { rm, .. }
+        | FmaddS { rm, .. } | FmsubS { rm, .. } | FnmsubS { rm, .. } | FnmaddS { rm, .. }
+        | FcvtWS { rm, .. } | FcvtWuS { rm, .. } | FcvtSW { rm, .. } | FcvtSWu { rm, .. } => {
+            Ok(float::check_rounding_mode(rm)?)
+        }
+        // Here `rm` is funct3, which selects the operation (FINDINGS.md F7).
+        FminmaxS { rm, .. } if rm > 0b001 => Err(Illegal::IllegalInstruction),
+        FsgnjS { rm, .. } | FcmpS { rm, .. } if rm > 0b010 => Err(Illegal::IllegalInstruction),
+        // Whether a CSR instruction writes is Zicsr's: see `Thread::eval_csr`.
+        Csrrw { csr, .. } | Csrrwi { csr, .. } => check_csr(csr, true),
+        Csrrs { rs1, csr, .. } | Csrrc { rs1, csr, .. } => check_csr(csr, rs1 != 0),
+        Csrrsi { uimm, csr, .. } | Csrrci { uimm, csr, .. } => check_csr(csr, uimm != 0),
+        _ => Ok(()),
+    }
+}
+
+/// Whether an instruction may access `csr`, and write it if `writes`
+/// (spec/ISA.md §3).
+fn check_csr(csr: Csr, writes: bool) -> Result<(), Illegal> {
+    match csr {
+        Csr::FFLAGS | Csr::FCSR => Ok(()),
+        Csr::FRM | Csr::XWARPID | Csr::XTHRID | Csr::XROLE | Csr::XTHRCNT | Csr::XWARPCNT | Csr::XRANK => {
+            if writes { Err(Illegal::ReadOnlyCsr) } else { Ok(()) }
+        }
+        // TBD (spec/ISA.md §3): evaluating an access to one is `todo!()`.
+        csr if csr.is_timing() => Ok(()),
+        _ => Err(Illegal::NoSuchCsr),
+    }
+}
+
 /// The effect of writing `value` to `csr` (spec/ISA.md §3).
+///
+/// Panics: If `check_instruction` rejects the write.
 fn write_csr(csr: Csr, value: u32) -> Result<Effect, Illegal> {
     // fflags is fcsr[4:0] (RISC-V unprivileged ISA, "F", "Floating-Point
     // Control and Status Register").
@@ -515,11 +559,8 @@ fn write_csr(csr: Csr, value: u32) -> Result<Effect, Illegal> {
         // A nonzero frm field is illegal; bits 31:8 ignore writes.
         Csr::FCSR if (value >> 5) & 0b111 != 0 => Err(Illegal::NonzeroFrm),
         Csr::FCSR => Ok(fflags),
-        Csr::FRM | Csr::XWARPID | Csr::XTHRID | Csr::XROLE | Csr::XTHRCNT | Csr::XWARPCNT | Csr::XRANK => {
-            Err(Illegal::ReadOnlyCsr)
-        }
         csr if csr.is_timing() => todo!("timing CSRs: TBD (spec/ISA.md §3)"),
-        _ => Err(Illegal::NoSuchCsr),
+        _ => unreachable!("check_instruction rejects a write to {csr:?}"),
     }
 }
 
@@ -552,6 +593,7 @@ mod tests {
 
     /// Executes and commits one instruction, as the warp does for each thread.
     fn step(t: &mut Thread, pc: u32, instruction: Instruction) -> Result<(), Illegal> {
+        check_instruction(instruction)?;
         let effects = t.eval_other(pc, instruction)?;
         t.commit(effects);
         Ok(())
@@ -559,6 +601,7 @@ mod tests {
 
     /// Executes and commits one CSR instruction in `CONTEXT`.
     fn csr(t: &mut Thread, instruction: Instruction) -> Result<(), Illegal> {
+        check_instruction(instruction)?;
         let effects = t.eval_csr(instruction, CONTEXT)?;
         t.commit(effects);
         Ok(())
@@ -592,12 +635,11 @@ mod tests {
     }
 
     #[test]
-    fn illegal_acts_return_an_error() {
-        let t = test_thread();
-        assert_eq!(t.eval_other(0, FaddS { rd: 1, rs1: 1, rs2: 1, rm: 0b101 }), Err(Illegal::ReservedRoundingMode));
-        assert_eq!(t.eval_other(0, FsgnjS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
-        assert_eq!(t.eval_other(0, FcmpS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
-        assert_eq!(t.eval_other(0, FminmaxS { rd: 1, rs1: 1, rs2: 1, rm: 0b010 }), Err(Illegal::IllegalInstruction));
+    fn an_instruction_illegal_for_every_thread_fails_its_check() {
+        assert_eq!(check_instruction(FaddS { rd: 1, rs1: 1, rs2: 1, rm: 0b101 }), Err(Illegal::ReservedRoundingMode));
+        assert_eq!(check_instruction(FsgnjS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
+        assert_eq!(check_instruction(FcmpS { rd: 1, rs1: 1, rs2: 1, rm: 0b011 }), Err(Illegal::IllegalInstruction));
+        assert_eq!(check_instruction(FminmaxS { rd: 1, rs1: 1, rs2: 1, rm: 0b010 }), Err(Illegal::IllegalInstruction));
     }
 
     #[test]
@@ -741,8 +783,8 @@ mod tests {
         csr(&mut t, Csrrs { rd: 1, rs1: 0, csr: Csr::FRM }).unwrap();
         assert_eq!(t.xregs.read(1), Some(0));
         // A write is illegal whatever its value.
-        assert_eq!(t.eval_csr(Csrrwi { rd: 0, uimm: 0, csr: Csr::FRM }, CONTEXT), Err(Illegal::ReadOnlyCsr));
-        assert_eq!(t.eval_csr(Csrrw { rd: 1, rs1: 0, csr: Csr::FRM }, CONTEXT), Err(Illegal::ReadOnlyCsr));
+        assert_eq!(check_instruction(Csrrwi { rd: 0, uimm: 0, csr: Csr::FRM }), Err(Illegal::ReadOnlyCsr));
+        assert_eq!(check_instruction(Csrrw { rd: 1, rs1: 0, csr: Csr::FRM }), Err(Illegal::ReadOnlyCsr));
     }
 
     #[test]
@@ -763,18 +805,17 @@ mod tests {
         // rs1 != x0 writes, even a zero value.
         t.xregs.write(5, 0);
         for id in [Csr::XWARPID, Csr::XTHRID, Csr::XROLE, Csr::XTHRCNT, Csr::XWARPCNT, Csr::XRANK] {
-            assert_eq!(t.eval_csr(Csrrs { rd: 1, rs1: 5, csr: id }, CONTEXT), Err(Illegal::ReadOnlyCsr), "{id:?}");
-            assert_eq!(t.eval_csr(Csrrwi { rd: 0, uimm: 0, csr: id }, CONTEXT), Err(Illegal::ReadOnlyCsr), "{id:?}");
+            assert_eq!(check_instruction(Csrrs { rd: 1, rs1: 5, csr: id }), Err(Illegal::ReadOnlyCsr), "{id:?}");
+            assert_eq!(check_instruction(Csrrwi { rd: 0, uimm: 0, csr: id }), Err(Illegal::ReadOnlyCsr), "{id:?}");
         }
     }
 
     #[test]
     fn a_csr_the_isa_does_not_list_is_illegal() {
-        let t = test_thread();
         const MHARTID: Csr = Csr(0xF14); // RISC-V privileged ISA; Dolunay has none
         for c in [MHARTID, Csr(0x004), Csr(0xCC6)] {
-            assert_eq!(t.eval_csr(Csrrs { rd: 1, rs1: 0, csr: c }, CONTEXT), Err(Illegal::NoSuchCsr), "{c:?}");
-            assert_eq!(t.eval_csr(Csrrw { rd: 0, rs1: 0, csr: c }, CONTEXT), Err(Illegal::NoSuchCsr), "{c:?}");
+            assert_eq!(check_instruction(Csrrs { rd: 1, rs1: 0, csr: c }), Err(Illegal::NoSuchCsr), "{c:?}");
+            assert_eq!(check_instruction(Csrrw { rd: 0, rs1: 0, csr: c }), Err(Illegal::NoSuchCsr), "{c:?}");
         }
     }
 }

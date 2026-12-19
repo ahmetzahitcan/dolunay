@@ -172,7 +172,14 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   - `src/inspector.rs`: read-only views of a machine, which take it by value
     so it cannot step while inspected, and iterate in ID order.
   - `src/illegal.rs`: the illegal acts the model detects, which end a run as
-    `illegal`.
+    `illegal`, and `Violation`, one of them with its first offender, the
+    culprit (`CONTRACT.md` §4). `Illegal::may_carry_culprit` and
+    `must_carry_culprit` say which acts can and which must name a thread, and
+    building a `Violation` asserts both. The acts that depend on the
+    instruction word alone are checked once for a path, before any thread
+    evaluates, by `check_instruction` in `src/thread.rs`; evaluating a thread
+    never returns them. When an instruction is illegal in several ways, the
+    tests do not fix which one is reported.
   - `src/geometry.rs`: the one place geometry is defined (§4): threads per
     warp (32, `CONTRACT.md` §2); warps per machine and the initial PC, at
     placeholder values.
@@ -190,7 +197,7 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   is the model's own choice of interleaving, which the spec
   allows (`spec/RACES.md` §5.2). Not implemented yet: detecting races and
   broken splits between warps (vector clocks, `spec/RACES.md` §5.2);
-  ending the run as `illegal` as soon as one warp is stuck
+  ending the run as `illegal` when an instruction deadlocks a warp
   (`CONTRACT.md` §1, guarantee 2); and running other interleavings as a
   sanity check (`spec/RACES.md` §5.2).
 - How to build is in [`README.md`](README.md#building-and-running). The tests

@@ -104,7 +104,7 @@ completes all of its transfers.
   issues that transfer; the `dma.wait` then completes it as above. A
   transfer that is never issued leaves the warp waiting forever, and if
   every warp that has not executed `wdone` is waiting, the run ends as
-  `illegal`: the warps are stuck (`../CONTRACT.md` §1). Waiting for a handle of a warp that has
+  `illegal`: the last of them to wait deadlocks the machine (`../CONTRACT.md` §1). Waiting for a handle of a warp that has
   executed `wdone` without issuing it is illegal.
 - **Not issued yet, by the waiting warp itself.** Illegal: the warp would wait
   for itself.
@@ -323,4 +323,4 @@ Each is a proposal; the alternatives are what the draft rejected.
 | D9 | A handle is the issuing warp's ID and its count of transfers issued before, broadcast to the active path's `rd`; any warp may wait for any handle; waiting for a finished one does nothing (maintainer: waiting for one transfer, handles global and named by warp; §3.2–§3.3) | a slot number in a hardware queue; a count over the whole machine; handles private to their warp; IDs chosen by the kernel, or transfers raising a kernel-chosen signal ([`RACES.md`](RACES.md) §3.1) — rejected by the maintainer, 2026-12-13 | Counting keeps handles independent of hardware queue depth; naming the warp keeps them deterministic when warps do not take turns in a fixed order |
 | D10 | `dma.get` and `dma.put` take funct3 `000` and `001` of custom-1 (`0101011`), R4-type; `dma.wait` takes funct3 `011` of custom-0, I-type (maintainer, §4) | all three on custom-0's free funct3 values; a descriptor in the scratchpad, one operand; the length in an immediate | The opcode alone gives the format; costs a second decoded opcode, and keeps funct3 values of custom-0 free (§4) |
 | D11 | Each warp's transfers complete in order: waiting for a handle completes every earlier transfer of the same warp (maintainer, §3.3) | completion in any order, each wait completing only its own transfer; one order over the whole machine | Two counters per warp instead of a set of handles; waiting for everything needs no instruction; waiting for a short transfer behind a long one waits for both |
-| D12 | Waiting for a handle another warp has not issued yet waits until it does; for one the waiting warp has not issued, it is illegal (maintainer, §3.3) | illegal in both cases | Gives a signal between warps that cannot race; costs a waiting state for warps, and a cycle of waits ends the run as `illegal`, the warps stuck |
+| D12 | Waiting for a handle another warp has not issued yet waits until it does; for one the waiting warp has not issued, it is illegal (maintainer, §3.3) | illegal in both cases | Gives a signal between warps that cannot race; costs a waiting state for warps, and a cycle of waits ends the run as `illegal`, as a deadlock |

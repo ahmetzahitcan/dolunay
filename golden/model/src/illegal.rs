@@ -64,10 +64,92 @@ pub enum Illegal {
     ReleaseAtDifferentInstructions,
 }
 
+/// An illegal act as the observation reports it (CONTRACT.md §4): the rule
+/// broken, and the first offender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Violation {
+    pub rule: Illegal,
+    /// The lowest-ID thread that breaks `rule` by its own registers, its own
+    /// ID or the memory it accesses. `None` when no single thread is at fault.
+    pub culprit: Option<usize>,
+}
+
+impl Illegal {
+    /// Whether a thread can be at fault for this act. It cannot for an act
+    /// that belongs to the instruction or to the path as a whole.
+    pub fn may_carry_culprit(self) -> bool {
+        use Illegal::*;
+        // Exhaustive, so that a new rule must be classified here.
+        match self {
+            // The instruction word alone decides (`thread::check_instruction`).
+            ReservedRoundingMode | IllegalInstruction | NoSuchCsr | ReadOnlyCsr => false,
+            // Acts of the path: its fetch, its one operand, its barrier, its
+            // warp's other paths.
+            FetchFromScratchpad | NonUniformOperand | PartialWdone | NoBarrier
+            | BlockWithNoPausedPath | ReleaseAtDifferentInstructions => false,
+            // A thread's own access, or the path's single access for an
+            // atomic, `binit`, `bsync` or `jal`.
+            UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | BarrierRead
+            | WriteToWaitingBarrier | BarrierOfAnotherWarp | MisalignedInstructionAddress => true,
+            UnwrittenRegister | StoreConflict | NonzeroFrm | UnexpectedThread | ThreadAlreadyArrived => true,
+        }
+    }
+
+    /// Whether this act is always some thread's fault: it is found only in a
+    /// thread's own registers, its own store or its own ID.
+    pub fn must_carry_culprit(self) -> bool {
+        use Illegal::*;
+        matches!(self, UnwrittenRegister | StoreConflict | NonzeroFrm | UnexpectedThread | ThreadAlreadyArrived)
+    }
+
+    /// This act, found while evaluating thread `culprit`.
+    ///
+    /// Panics: If no thread can be at fault for this act.
+    pub fn with_culprit(self, culprit: usize) -> Violation {
+        assert!(self.may_carry_culprit(), "{self:?} is never a thread's fault");
+        Violation { rule: self, culprit: Some(culprit) }
+    }
+}
+
+/// An act of the path as a whole, with no thread at fault. One found while
+/// evaluating a thread must go through [`Illegal::with_culprit`] instead.
+///
+/// Panics: If this act is always some thread's fault.
+impl From<Illegal> for Violation {
+    fn from(rule: Illegal) -> Violation {
+        assert!(!rule.must_carry_culprit(), "{rule:?} is always a thread's fault");
+        Violation { rule, culprit: None }
+    }
+}
+
 impl From<float::Error> for Illegal {
     fn from(e: float::Error) -> Illegal {
         match e {
             float::Error::ReservedRoundingMode => Illegal::ReservedRoundingMode,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_act_that_must_carry_a_culprit_may_carry_one() {
+        assert!(Illegal::UnwrittenRegister.must_carry_culprit() && Illegal::UnwrittenRegister.may_carry_culprit());
+        assert!(Illegal::UnalignedAccess.may_carry_culprit() && !Illegal::UnalignedAccess.must_carry_culprit());
+        assert!(!Illegal::NonUniformOperand.may_carry_culprit() && !Illegal::NonUniformOperand.must_carry_culprit());
+    }
+
+    #[test]
+    #[should_panic(expected = "never a thread's fault")]
+    fn naming_a_thread_for_an_act_of_the_instruction_panics() {
+        Illegal::ReservedRoundingMode.with_culprit(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "always a thread's fault")]
+    fn naming_no_thread_for_a_thread_s_own_act_panics() {
+        let _ = Violation::from(Illegal::UnwrittenRegister);
     }
 }

@@ -1,7 +1,7 @@
 use std::array;
 
 use crate::{
-    address_space::AddressSpace, geometry::WARPS_PER_MACHINE, illegal::Illegal, inspector::Inspector,
+    address_space::AddressSpace, geometry::WARPS_PER_MACHINE, illegal::Violation, inspector::Inspector,
     schedule::Schedule, warp::{thread_mask, Warp},
 };
 
@@ -22,9 +22,9 @@ pub enum Outcome {
     /// Every warp that has not executed `wdone` has run out of its budget.
     Timeout,
     /// The active path of warp `warp_id`, whose threads are the mask `threads`
-    /// (bit t for thread t), breaks `rule` by the instruction at `pc`
+    /// (bit t for thread t), commits `violation` by the instruction at `pc`
     /// (CONTRACT.md §4).
-    Illegal { warp_id: usize, threads: u32, pc: u32, rule: Illegal },
+    Illegal { warp_id: usize, threads: u32, pc: u32, violation: Violation },
 }
 
 // Constructors
@@ -94,9 +94,9 @@ impl Machine {
     /// nothing, and is returned as the `Outcome::Illegal` that ends the run.
     fn turn(&mut self, warp_id: usize) -> Result<(), Outcome> {
         let warp = &mut self.warps[warp_id];
-        let step = warp.eval(&self.address_space).map_err(|rule| {
+        let step = warp.eval(&self.address_space).map_err(|violation| {
             let path = warp.active_path();
-            Outcome::Illegal { warp_id, threads: thread_mask(path), pc: path.pc(), rule }
+            Outcome::Illegal { warp_id, threads: thread_mask(path), pc: path.pc(), violation }
         })?;
         warp.commit(step, &mut self.address_space);
         self.budgets[warp_id] -= 1;
@@ -118,6 +118,7 @@ mod tests {
     use crate::address_space::{ROM_SIZE, SCRATCHPAD_BASE};
     use crate::control_unit::{decode, Csr, Instruction};
     use crate::geometry::THREADS_PER_WARP;
+    use crate::illegal::Illegal;
     use crate::schedule::RoundRobin;
 
     // Every warp starts at INITIAL_PC and runs the same program, so a warp's
@@ -201,7 +202,7 @@ mod tests {
 
         assert_eq!(
             machine.step_all(),
-            Err(Outcome::Illegal { warp_id: MID, threads: ALL_THREADS, pc: 0, rule: Illegal::UnwrittenRegister })
+            Err(Outcome::Illegal { warp_id: MID, threads: ALL_THREADS, pc: 0, violation: Illegal::UnwrittenRegister.with_culprit(0) })
         );
         // The warps before it took their turn; it changed nothing, and the
         // warps after it did not take theirs.
@@ -283,7 +284,7 @@ mod tests {
 
         assert_eq!(
             outcome,
-            Outcome::Illegal { warp_id: 1, threads: ALL_THREADS, pc: 16, rule: Illegal::IllegalInstruction }
+            Outcome::Illegal { warp_id: 1, threads: ALL_THREADS, pc: 16, violation: Illegal::IllegalInstruction.into() }
         );
         assert_eq!(end.close().unwrap().budgets[0], 0);
     }
@@ -297,7 +298,7 @@ mod tests {
         before.step_all().unwrap();
         let (outcome, end) = machine.run(&mut RoundRobin::new());
 
-        assert_eq!(outcome, Outcome::Illegal { warp_id: 0, threads: 1, pc: 8, rule: Illegal::PartialWdone });
+        assert_eq!(outcome, Outcome::Illegal { warp_id: 0, threads: 1, pc: 8, violation: Illegal::PartialWdone.into() });
         assert_eq!(end.close(), Some(before));
     }
 

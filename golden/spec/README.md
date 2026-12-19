@@ -37,7 +37,7 @@ Every document here uses these words with these meanings only:
 | Term | Meaning |
 |---|---|
 | **TBD** | Not written yet, but will be. A gap in the spec, never a freedom for the implementation. |
-| **illegal** | Software must not do it, and a kernel that does is not valid. The spec promises nothing about what follows unless it says so explicitly. The model reports what it can detect (for example a stuck warp, `../CONTRACT.md` §1). |
+| **illegal** | Software must not do it, and a kernel that does is not valid. The spec promises nothing about what follows unless it says so explicitly. The model reports what it can detect (for example a deadlock, `../CONTRACT.md` §1). |
 
 Not used: *unspecified* (Dolunay leaves no behaviour to the implementation's
 choice), *implementation-defined* (in C it means one documented choice, which
