@@ -1,69 +1,79 @@
-# Handoff: after approving races between warps
+# Handoff: race checker, parts 1 and 2 of 3
 
-**Status: informative. Written 2026-12-14 at the maintainer's request;
+**Status: informative. Written 2026-12-21 at the maintainer's request;
 delete it once its content has been acted on or moved into its owning file
 ([`AGENTS.md`](AGENTS.md) §0).**
 
 ## Where the work stands
 
-- [`spec/RACES.md`](spec/RACES.md) is **approved** (2026-12-14), signals
-  included (§3.1). Its changes to `CONTRACT.md`, `ISA.md`,
-  `EXECUTION-MODEL.md` and `ATOMICS.md` are applied.
-- [`spec/MEMORY.md`](spec/MEMORY.md) is still a **draft**. The parts of
-  `RACES.md` about transfers rest on it (`CONTRACT.md` §2, Open, DMA row).
-- The model's only change since is that `fence` does nothing. What the code
-  lacks against the approved documents is listed in
-  [`AGENTS.md`](AGENTS.md) §6.
+- The model code of steps 1–6 below is in, and so is most of step 7, the race
+  checker (`model/src/races.rs`): loads, stores, barriers and atomic accesses,
+  ordered by signals. **The split rule is missing** (`spec/RACES.md` §3.1).
+  [`AGENTS.md`](AGENTS.md) §6 describes the code.
+- On 2026-12-21 the maintainer approved, and `CONTRACT.md` §4 now has: the
+  `with` line that names the other side of a race or broken split, and that
+  which rule is reported is unspecified when an instruction breaks several.
+- `spec/MEMORY.md` is still a **draft**.
+- All 187 tests passed on 2026-12-21.
 
-## Settled in the session, not to be re-asked
+## Next: part 3, the split rule
 
-- Signals: a count per ID; `wait` takes a target that the kernel keeps in a
-  register, not a bookmark in the hardware (`RACES.md` §3.1, §5.7).
-- No barrier over warps in the hardware; kernels build one from signals.
-- Only `RACES.md` was approved; `MEMORY.md` stays a draft.
-- "None is left to the implementation's choice" (`CONTRACT.md` §1) means
-  what it says: every interleaving gives a valid kernel the same result.
-- `deadlock` is merged into `illegal`: a stuck warp is an illegal act
-  (`CONTRACT.md` §1, guarantee 2, and §4).
-- "Memory order" is the interleaving one run takes; for a race-free kernel,
-  loads evaluated in it give the same values as happens-before
-  (`EXECUTION-MODEL.md` §3, `RACES.md` §5.1).
-- The model also runs other interleavings as a sanity check
-  (`RACES.md` §5.2).
+The design below was put to the maintainer and **is not approved yet**: show it
+again before coding it.
 
-## What comes next
+Per signal, the checker keeps every `sig` (warp, time, PC, threads), beside the
+joined clocks it already has, and every split by target, with the `wait` a
+report would name (`CONTRACT.md` §4).
 
-1. **Sanity runs in other interleavings** (`RACES.md` §5.2): which
-   interleavings, how many, and how a difference is reported. Ask before
-   coding it.
+| Instruction | Checked against | Refused when |
+|---|---|---|
+| `sig`, which would be number *n* | the largest split *t* below *n* | one of the first *t* `sig`s does not happen before it |
+| `wait` with a target *t* not split before | every `sig` numbered above *t* | one of the first *t* `sig`s does not happen before one of them |
+
+- A target of 0 splits nothing.
+- A new `Illegal::BrokenSplit`, with no `thread`, and two `with` lines.
+- `races::Earlier::word` becomes an enum, a word address or a signal ID.
+- `Step` gains the thread mask of its path, for those lines.
+
+Tests to include:
+
+- two unordered `sig`s and a `wait` for 1, run so that the `wait` is refused
+  and so that the second `sig` is; the same with a `wait` for 2 is legal;
+- a barrier over warps built from signals (`spec/RACES.md` §6), two rounds;
+- a later `sig` ordered after the earlier ones only through another signal;
+- a target of 0 beside unordered `sig`s;
+- which `wait` is named: the larger of two splits, and the lower-ID warp's of
+  two equal ones;
+- a refused `sig` leaves the count unchanged;
+- the producer and consumers test of `machine.rs` keeps passing.
+
+## After that
+
+1. **Model code**, the rest of the maintainer's order (2026-12-16), each a
+   small tested step:
+
+   | Step | What | State |
+   |---|---|---|
+   | 1–6 | writable scratchpad; accesses listed by `Step`; atomics and `xrank`; barriers; `run`, schedules and budgets; signals | done |
+   | 7 | race checker | split rule missing |
+   | 8 | DMA | once `MEMORY.md` is approved |
+   | 9 | observation (`CONTRACT.md` §4) and a binary that prints it | |
+   | 10 | sanity runs in other interleavings (`spec/RACES.md` §5.2) | ask first: which, how many, how a difference is reported |
+
 2. **`RACES.md` §6:** the open items of signals (§6.1) and which warps
    provably never end (§6.2).
-3. **`MEMORY.md`:** D1–D8 approved, D13 dropped; `fence` does nothing
-   (2026-12-16). Next: whether serialising a bank conflict must keep other
-   warps out (§6.10, to analyse with the maintainer); raise the third
-   integer read port with the RTL side (§6.8), align it with `RACES.md`
-   (§6.9), then approve it, with its change to `ISA.md` §4 (the DMA rows).
-4. **Model code**, in this order (maintainer, 2026-12-16), each a small
-   tested step:
-   1. **Writable scratchpad**, unwritten bytes illegal; its base and size
-      are temporary numbers until the maintainer decides them.
-   2. **`Step` lists its accesses** (address, size, read or write, kind) and
-      sync events; a refactor, no change in behaviour.
-   3. **Atomics, `xrank`**, and the decoder entries of the custom-2
-      instructions and `sig`.
-   4. **Barriers** (`binit`, `bsync`).
-   5. **`run`, a `Schedule` trait, budgets and termination**, returning an
-      `Outcome`; round robin is the reference run.
-   6. **Signals:** `sig`, `wait`, a third result of `eval` for a warp that
-      waits, and stuck warps found when they become stuck.
-   7. **Race checker**, an observer outside the machine's state: `check`
-      between `eval` and `commit`, `record` after; plain accesses first,
-      then atomics, barriers and signals with the split rule.
-   8. **DMA**, once `MEMORY.md` is approved.
-   9. **Observation** (`CONTRACT.md` §4) and a binary that prints it.
-   10. **Sanity runs** in other interleavings (item 1 first).
+3. **`MEMORY.md`:** D1–D8 approved, D13 dropped. Next: whether serialising a
+   bank conflict must keep other warps out (§6.10, to analyse with the
+   maintainer); raise the third integer read port with the RTL side (§6.8),
+   align it with `RACES.md` (§6.9), then approve it, with its change to
+   `ISA.md` §4 (the DMA rows).
 
-   The shape: `Machine` holds the warps, a `Shared` part (memory, signals,
-   DMA), the race checker and the budgets; `run(schedule)` returns an
-   `Outcome`.
-5. **Commit** only with the maintainer's approval, per commit.
+## How the maintainer works
+
+Beside [`AGENTS.md`](AGENTS.md) §5:
+
+- Design in prose first, then small steps; no large unannounced code.
+- They refactor the code themselves between sessions and in them: pull, and
+  look at what changed, before building on it.
+- They edit in Emacs: a `.#<file>` link beside a file means unsaved changes, so
+  do not write to it.
