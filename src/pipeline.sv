@@ -537,7 +537,7 @@ module pipeline
     	.result_o      (fpu_result),
     	.status_o      (fpu_status),
     	.tag_o         (fpu_tag_out),
-        .out_valid_o   (fpu_out_valid),
+      .out_valid_o   (fpu_out_valid),
     	.out_ready_i   (fpu_out_ready),
     	.busy_o        ()
     );
