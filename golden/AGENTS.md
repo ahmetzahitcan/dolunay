@@ -154,8 +154,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).
   - `src/address_space.rs`: a 4 KiB ROM at address 0, fetched from and
-    loaded; the scratchpad, at a placeholder base and size
-    (`SCRATCHPAD_BASE`, `SCRATCHPAD_SIZE`), loaded and stored, each byte
+    loaded; the scratchpad, whose base and size
+    `src/geometry.rs` defines, loaded and stored, each byte
     unwritten until a store writes it, reading an unwritten byte and
     fetching from it illegal (`spec/MEMORY.md` §1–§2). Every other address
     is unmapped. It records which pairs hold a barrier, and whose, to
@@ -195,7 +195,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     tests do not fix which one is reported.
   - `src/geometry.rs`: the one place geometry is defined (§4): threads per
     warp (32, `CONTRACT.md` §2); warps per machine, the initial PC, the
-    number of signal IDs and the width of a signal's count, at placeholder
+    number of signal IDs, the width of a signal's count, and the scratchpad's
+    base and size (`SCRATCHPAD_BASE`, `SCRATCHPAD_SIZE`), at placeholder
     values.
 
   The previous designs' code is in git history (the Zig one up to the commit

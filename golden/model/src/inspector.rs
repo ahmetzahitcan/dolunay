@@ -273,7 +273,8 @@ impl ThreadInspector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::address_space::{AddressSpace, ROM_SIZE, SCRATCHPAD_BASE};
+    use crate::address_space::{AddressSpace, ROM_SIZE};
+    use crate::geometry::SCRATCHPAD_BASE;
 
     // The first and the last warp and thread, so the tests hold for any geometry.
     const LAST_WARP: usize = WARPS_PER_MACHINE - 1;

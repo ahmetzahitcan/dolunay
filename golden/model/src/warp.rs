@@ -609,7 +609,8 @@ impl Warp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{address_space::{ROM_SIZE, SCRATCHPAD_BASE}, geometry::THREADS_PER_WARP};
+    use crate::{address_space::{ROM_SIZE}, geometry::THREADS_PER_WARP};
+    use crate::geometry::SCRATCHPAD_BASE;
 
     /// A ROM holding `words` from address 0.
     fn rom_of(words: &[u32]) -> AddressSpace {

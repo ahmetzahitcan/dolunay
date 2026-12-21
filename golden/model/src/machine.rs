@@ -173,7 +173,8 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::address_space::{ROM_SIZE, SCRATCHPAD_BASE};
+    use crate::address_space::{ROM_SIZE};
+    use crate::geometry::SCRATCHPAD_BASE;
     use crate::control_unit::{decode, Csr, Instruction};
     use crate::geometry::THREADS_PER_WARP;
     use crate::illegal::Illegal;

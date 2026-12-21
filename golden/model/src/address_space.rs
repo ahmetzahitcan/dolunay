@@ -1,15 +1,9 @@
 use std::collections::BTreeMap;
 
-use crate::illegal::Illegal;
+use crate::{geometry::{SCRATCHPAD_BASE, SCRATCHPAD_SIZE}, illegal::Illegal};
 
 const ROM_ADDRESS: u32 = 0x0000_0000;
 pub const ROM_SIZE: usize = 4096; // 4 KiB
-
-/// The scratchpad's base and size (spec/MEMORY.md §1, §2). Placeholders:
-/// temporary numbers until the maintainer decides them (spec/MEMORY.md §6,
-/// item 1). Nothing else may assume their values.
-pub const SCRATCHPAD_BASE: u32 = 0x1000_0000;
-pub const SCRATCHPAD_SIZE: usize = 256 * 1024; // 256 KiB
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Region {
@@ -139,7 +133,7 @@ pub struct AddressSpace {
     rom: [u8; ROM_SIZE],
     /// Each byte of the scratchpad, `None` until something writes it: reading
     /// it before then is illegal (spec/MEMORY.md §2, "Initial contents").
-    scratchpad: Vec<Option<u8>>,
+    scratchpad: Box<[Option<u8>; SCRATCHPAD_SIZE]>,
     /// The pairs that hold a barrier, by address, with the warp each belongs
     /// to (spec/BARRIERS.md §2). The model keeps it only to detect illegal
     /// acts; it is not part of the observation (spec/BARRIERS.md §6.1).
@@ -154,7 +148,7 @@ fn little_endian(bytes: impl Iterator<Item = u8>) -> u32 {
 
 impl AddressSpace {
     pub fn new(rom: [u8; ROM_SIZE]) -> AddressSpace {
-        AddressSpace { rom, scratchpad: vec![None; SCRATCHPAD_SIZE], barriers: BTreeMap::new() }
+        AddressSpace { rom, scratchpad: Box::new([None; SCRATCHPAD_SIZE]), barriers: BTreeMap::new() }
     }
 
     /// The instruction word at `pc`. Code is fetched from the code region
