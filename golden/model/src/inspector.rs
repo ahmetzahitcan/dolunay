@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn close_returns_the_machine_unchanged() {
         let machine = Machine::new(rom_of(&[ADDI_X7_X0_5]), BUDGET);
-        assert_eq!(Inspector::new(machine.clone()).close(), Some(machine));
+        Inspector::new(machine.clone()).close().unwrap().assert_same_state(&machine);
     }
 
     #[test]
@@ -306,8 +306,8 @@ mod tests {
         let inspector = Inspector::new(machine.clone());
         let thread = inspector.warp(LAST_WARP).thread(LAST_THREAD);
 
-        assert_eq!(inspector.close(), None);
-        assert_eq!(thread.close(), Some(machine));
+        assert!(inspector.close().is_none());
+        thread.close().unwrap().assert_same_state(&machine);
     }
 
     #[test]
@@ -317,9 +317,9 @@ mod tests {
         let threads = inspector.warp(0).threads();
         let again = inspector.clone();
 
-        assert_eq!(inspector.close(), None);
+        assert!(inspector.close().is_none());
         drop(threads);
-        assert_eq!(again.close(), Some(machine));
+        again.close().unwrap().assert_same_state(&machine);
     }
 
     #[test]

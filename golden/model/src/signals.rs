@@ -6,7 +6,8 @@
 //! A count does not wrap: a `sig` past its top is illegal. The plan, if
 //! kernels need more `sig`s than a count holds, is a count that wraps and is
 //! compared modulo its width (spec/RACES.md §6.1). That changes `eval_sig`,
-//! `eval_wait` and `reached`, and nothing outside this file.
+//! `eval_wait` and `reached` here, and how `races.rs` matches a target to the
+//! `sig` that reaches it.
 
 use crate::geometry::{SIGNALS_PER_MACHINE, SIGNAL_COUNT_BITS};
 use crate::illegal::Illegal;
@@ -14,9 +15,10 @@ use crate::illegal::Illegal;
 /// The highest value of a count.
 pub const SIGNAL_COUNT_MAX: u32 = u32::MAX >> (32 - SIGNAL_COUNT_BITS);
 
-/// What a warp waits for: the count of signal `id` to reach `target`.
+/// What a `wait` names: the count of signal `id` reaching `target`, whether or
+/// not it is there already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Waiting {
+pub struct SignalTarget {
     pub id: usize,
     pub target: u32,
 }
@@ -46,9 +48,9 @@ impl Signals {
         self.counts[id]
     }
 
-    /// Whether the count `waiting` names has reached its target.
-    pub fn reached(&self, waiting: Waiting) -> bool {
-        self.counts[waiting.id] >= waiting.target
+    /// Whether the count `target` names has reached it.
+    pub fn reached(&self, target: SignalTarget) -> bool {
+        self.counts[target.id] >= target.target
     }
 
     /// The signal an instruction names by the value `id` of its register.
@@ -74,14 +76,13 @@ impl Signals {
     }
 
     /// Checks a `wait` for the signal `id` to reach `target`, and gives what
-    /// the warp then waits for, or `None` if the count is there already.
-    pub fn eval_wait(&self, id: u32, target: u32) -> Result<Option<Waiting>, Illegal> {
+    /// it waits for, which the count may have reached already.
+    pub fn eval_wait(&self, id: u32, target: u32) -> Result<SignalTarget, Illegal> {
         let id = Self::id(id)?;
         if target > SIGNAL_COUNT_MAX {
             return Err(Illegal::UnreachableTarget);
         }
-        let waiting = Waiting { id, target };
-        Ok((!self.reached(waiting)).then_some(waiting))
+        Ok(SignalTarget { id, target })
     }
 }
 
@@ -92,16 +93,18 @@ mod tests {
     #[test]
     fn a_sig_adds_one_and_a_wait_sees_how_many_there_are() {
         let mut signals = Signals::new();
-        assert_eq!(signals.eval_wait(5, 0), Ok(None));
-        assert_eq!(signals.eval_wait(5, 2), Ok(Some(Waiting { id: 5, target: 2 })));
+        let reached = |signals: &Signals, target| signals.reached(signals.eval_wait(5, target).unwrap());
+        assert_eq!(signals.eval_wait(5, 2), Ok(SignalTarget { id: 5, target: 2 }));
+        assert!(reached(&signals, 0));
+        assert!(!reached(&signals, 2));
 
         for _ in 0..2 {
             let id = signals.eval_sig(5).unwrap();
             signals.commit_sig(id);
         }
         assert_eq!(signals.count(5), 2);
-        assert_eq!(signals.eval_wait(5, 2), Ok(None));
-        assert_eq!(signals.eval_wait(5, 3), Ok(Some(Waiting { id: 5, target: 3 })));
+        assert!(reached(&signals, 2));
+        assert!(!reached(&signals, 3));
         // Each ID has a count of its own.
         assert_eq!(signals.count(4), 0);
     }
@@ -124,14 +127,14 @@ mod tests {
         signals.commit_sig(signals.eval_sig(0).unwrap());
         assert_eq!(signals.count(0), SIGNAL_COUNT_MAX);
         assert_eq!(signals.eval_sig(0), Err(Illegal::SignalCountOverflow));
-        assert_eq!(signals.eval_wait(0, SIGNAL_COUNT_MAX), Ok(None));
+        assert!(signals.reached(signals.eval_wait(0, SIGNAL_COUNT_MAX).unwrap()));
     }
 
     #[test]
     fn a_target_above_the_top_is_illegal() {
         let signals = Signals::new();
-        let top = Waiting { id: 0, target: SIGNAL_COUNT_MAX };
-        assert_eq!(signals.eval_wait(0, SIGNAL_COUNT_MAX), Ok(Some(top)));
+        let top = SignalTarget { id: 0, target: SIGNAL_COUNT_MAX };
+        assert_eq!(signals.eval_wait(0, SIGNAL_COUNT_MAX), Ok(top));
         if SIGNAL_COUNT_BITS < 32 {
             assert_eq!(signals.eval_wait(0, SIGNAL_COUNT_MAX + 1), Err(Illegal::UnreachableTarget));
         }

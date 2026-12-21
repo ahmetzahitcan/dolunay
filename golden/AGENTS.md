@@ -172,6 +172,13 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     left would wait is refused as a deadlock (`Machine::deadlocks`,
     `spec/RACES.md` §5.3). `run` returns an `Outcome` (`AllWdone`, `Timeout` or `Illegal`)
     with an `Inspector` of the final state.
+  - `src/races.rs`: `RaceChecker`, which watches a run for races between warps
+    with vector clocks (`spec/RACES.md` §5.2). `Machine::turn` calls `check`
+    after a step is evaluated and `record` before it commits. It is not part
+    of the machine's state, so `Machine` has no `==`: tests compare states
+    with `Machine::assert_same_state`, which leaves it out. It covers
+    loads, stores, `binit` and `bsync`, and the order that `sig` and `wait`
+    give them; it skips atomic accesses, and does not check the split rule.
   - `src/schedule.rs`: the `Schedule` trait, which picks the warp that takes
     the next turn, and `RoundRobin`, the reference run's: turns in order of
     ID.
@@ -202,8 +209,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   `spec/MEMORY.md` §4.
 - Warps run in any interleaving (`spec/RACES.md`). `RoundRobin`
   is the model's own choice of interleaving, which the spec
-  allows (`spec/RACES.md` §5.2). Not implemented yet: detecting races and
-  broken splits between warps (vector clocks, `spec/RACES.md` §5.2);
+  allows (`spec/RACES.md` §5.2). Not implemented yet: detecting races that
+  involve an atomic access, and broken splits (`spec/RACES.md` §5.2);
   the deadlocks of waits for transfers (`CONTRACT.md` §1, guarantee 2), which
   arrive with DMA; and running other interleavings as a
   sanity check (`spec/RACES.md` §5.2).
@@ -212,7 +219,7 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   state per host thread, the F semantics, the decoder on hand-encoded words, a
   thread's registers and flags, the CSRs, warp runs including `lw`/`sw`,
   store conflicts, `yield`, `wdone`, atomics and barriers, running a machine to each
-  `Outcome` and under several schedules, and the
+  `Outcome` and under several schedules, races between warps, and the
   inspectors. Say how many tests ran and passed; do not claim a run you did
   not see.
 

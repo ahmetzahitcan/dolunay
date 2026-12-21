@@ -1,6 +1,6 @@
 # Races between warps
 
-**Status: approved 2026-12-14; amended 2026-12-16.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-14; amended 2026-12-16 and 2026-12-21.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -192,7 +192,8 @@ The rule of §3.1 is checked from both sides, since a split is known only
 once a `wait` makes it: a `sig` against the largest split below it made so
 far, and a `wait` against the `sig`s already past its target. A broken split
 is reported as the first race is, by the same argument: the two `sig`s and
-the `wait`. The lag rule (§6.1.1) bounds how many joins the model must keep.
+the `wait`. The top of a count (§3.1) bounds how many joins the model must
+keep.
 
 What the model reports is the two accesses: warp, PC and threads of each, and
 the word. That points at the cause, as the illegal acts of
@@ -305,8 +306,8 @@ its cost grows with the number of IDs, not of warps.
 - `sig` increments one count. If at most one instruction of the machine takes
   effect per cycle, no two `sig`s meet, and the increment needs no
   arbitration.
-- `wait` reads two registers and compares the count with the target, modulo
-  the count's range; the lag rule (§6.1.1) makes the comparison unambiguous.
+- `wait` reads two registers and compares the count with the target. A
+  count does not wrap (§3.1), so this is a plain unsigned comparison.
   A `wait` that fails does not advance its warp's PC and executes again on
   the warp's next turn; no other warp stalls. Counts only grow, so a `wait`
   that reads a stale count is only delayed, never let through early.

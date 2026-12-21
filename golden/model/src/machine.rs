@@ -2,10 +2,10 @@ use std::array;
 
 use crate::{
     address_space::AddressSpace, geometry::WARPS_PER_MACHINE, illegal::{Illegal, Violation}, inspector::Inspector,
-    schedule::Schedule, signals::Signals, warp::{thread_mask, Step, Warp},
+    races::{Earlier, RaceChecker}, schedule::Schedule, signals::Signals, warp::{thread_mask, Step, Warp},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Machine {
     warps: [Warp; WARPS_PER_MACHINE],
     address_space: AddressSpace,
@@ -14,10 +14,12 @@ pub struct Machine {
     /// How many more instructions each warp may execute, by warp ID
     /// (spec/RACES.md §5.4).
     budgets: [u64; WARPS_PER_MACHINE],
+    /// Watches the run for races; not part of the machine's state.
+    races: RaceChecker,
 }
 
 /// How a run ended (CONTRACT.md §1, guarantee 2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Every warp has executed `wdone`.
     AllWdone,
@@ -25,8 +27,9 @@ pub enum Outcome {
     Timeout,
     /// The active path of warp `warp_id`, whose threads are the mask `threads`
     /// (bit t for thread t), commits `violation` by the instruction at `pc`
-    /// (CONTRACT.md §4).
-    Illegal { warp_id: usize, threads: u32, pc: u32, violation: Violation },
+    /// (CONTRACT.md §4). `with` names the earlier instructions it breaks the
+    /// rule together with, and is empty but for the rules between warps.
+    Illegal { warp_id: usize, threads: u32, pc: u32, violation: Violation, with: Vec<Earlier> },
 }
 
 // Constructors
@@ -40,6 +43,7 @@ impl Machine {
             address_space,
             signals: Signals::new(),
             budgets: [budget; WARPS_PER_MACHINE],
+            races: RaceChecker::new(),
         }
     }
 }
@@ -124,13 +128,17 @@ impl Machine {
     /// nothing, and is returned as the `Outcome::Illegal` that ends the run.
     fn turn(&mut self, warp_id: usize) -> Result<(), Outcome> {
         let warp = &self.warps[warp_id];
-        let step = warp
-            .eval(&self.address_space, &self.signals)
-            .and_then(|step| if self.deadlocks(warp_id, &step) { Err(Illegal::EveryWarpWaiting.into()) } else { Ok(step) })
-            .map_err(|violation| {
-                let path = warp.active_path();
-                Outcome::Illegal { warp_id, threads: thread_mask(path), pc: path.pc(), violation }
-            })?;
+        let illegal = |violation, with| {
+            let path = warp.active_path();
+            Outcome::Illegal { warp_id, threads: thread_mask(path), pc: path.pc(), violation, with }
+        };
+        let step = warp.eval(&self.address_space, &self.signals).map_err(|violation| illegal(violation, vec![]))?;
+        if self.deadlocks(warp_id, &step) {
+            return Err(illegal(Illegal::EveryWarpWaiting.into(), vec![]));
+        }
+        self.races.check(warp_id, &step).map_err(|(violation, earlier)| illegal(violation, vec![earlier]))?;
+
+        self.races.record(warp_id, &step);
         self.warps[warp_id].commit(step, &mut self.address_space, &mut self.signals);
         self.budgets[warp_id] -= 1;
         Ok(())
@@ -142,6 +150,23 @@ impl Machine {
     #[cfg(test)]
     pub(crate) fn step_all(&mut self) -> Result<(), Outcome> {
         self.runnable().into_iter().try_for_each(|wid| self.turn(wid))
+    }
+
+    /// Asserts that two machines are in the same state, whichever
+    /// interleavings led there. What the race checker remembers depends on
+    /// the interleaving and is not compared, so the two may still differ in
+    /// which later instruction is a race.
+    #[cfg(test)]
+    #[track_caller]
+    pub(crate) fn assert_same_state(&self, other: &Self) {
+        // Exhaustive, so that a new field must be classified here.
+        let Self { warps, address_space, signals, budgets, races: _ } = self;
+        for (warp, other) in warps.iter().zip(&other.warps) {
+            assert!(warp == other, "warp {} differs", warp.warp_id);
+        }
+        assert!(*address_space == other.address_space, "the address spaces differ");
+        assert_eq!(*signals, other.signals, "the signals differ");
+        assert_eq!(*budgets, other.budgets, "the budgets differ");
     }
 }
 
@@ -235,7 +260,7 @@ mod tests {
 
         assert_eq!(
             machine.step_all(),
-            Err(Outcome::Illegal { warp_id: MID, threads: ALL_THREADS, pc: 0, violation: Illegal::UnwrittenRegister.with_culprit(0) })
+            Err(Outcome::Illegal { warp_id: MID, threads: ALL_THREADS, pc: 0, violation: Illegal::UnwrittenRegister.with_culprit(0), with: vec![] })
         );
         // The warps before it took their turn; it changed nothing, and the
         // warps after it did not take theirs.
@@ -317,7 +342,7 @@ mod tests {
 
         assert_eq!(
             outcome,
-            Outcome::Illegal { warp_id: 1, threads: ALL_THREADS, pc: 16, violation: Illegal::IllegalInstruction.into() }
+            Outcome::Illegal { warp_id: 1, threads: ALL_THREADS, pc: 16, violation: Illegal::IllegalInstruction.into(), with: vec![] }
         );
         assert_eq!(end.close().unwrap().budgets[0], 0);
     }
@@ -331,8 +356,8 @@ mod tests {
         before.step_all().unwrap();
         let (outcome, end) = machine.run(&mut RoundRobin::new());
 
-        assert_eq!(outcome, Outcome::Illegal { warp_id: 0, threads: 1, pc: 8, violation: Illegal::PartialWdone.into() });
-        assert_eq!(end.close(), Some(before));
+        assert_eq!(outcome, Outcome::Illegal { warp_id: 0, threads: 1, pc: 8, violation: Illegal::PartialWdone.into(), with: vec![] });
+        end.close().unwrap().assert_same_state(&before);
     }
 
     #[test]
@@ -366,7 +391,7 @@ mod tests {
         let reference = reference.close().unwrap();
         for (outcome, end) in [machine.clone().run(&mut LowestFirst), machine.run(&mut HighestFirst)] {
             assert_eq!(outcome, Outcome::AllWdone);
-            assert!(end.close().unwrap() == reference);
+            end.close().unwrap().assert_same_state(&reference);
         }
     }
 
@@ -417,7 +442,7 @@ mod tests {
         // LowestFirst sends the sig before any wait; HighestFirst after all.
         for (outcome, end) in [machine.clone().run(&mut LowestFirst), machine.run(&mut HighestFirst)] {
             assert_eq!(outcome, Outcome::AllWdone);
-            assert!(end.close().unwrap() == reference);
+            end.close().unwrap().assert_same_state(&reference);
         }
     }
 
@@ -465,7 +490,7 @@ mod tests {
         let reference = reference.close().unwrap();
         for (outcome, end) in [machine.clone().run(&mut LowestFirst), machine.run(&mut HighestFirst)] {
             assert_eq!(outcome, Outcome::AllWdone);
-            assert!(end.close().unwrap() == reference);
+            end.close().unwrap().assert_same_state(&reference);
         }
     }
 
@@ -483,8 +508,8 @@ mod tests {
         let (outcome, end) = machine.run(&mut RoundRobin::new());
 
         let violation = Illegal::EveryWarpWaiting.into();
-        assert_eq!(outcome, Outcome::Illegal { warp_id: WARPS_PER_MACHINE - 1, threads: ALL_THREADS, pc: 8, violation });
-        assert_eq!(end.close(), Some(before));
+        assert_eq!(outcome, Outcome::Illegal { warp_id: WARPS_PER_MACHINE - 1, threads: ALL_THREADS, pc: 8, violation, with: vec![] });
+        end.close().unwrap().assert_same_state(&before);
     }
 
     #[test]
@@ -495,7 +520,7 @@ mod tests {
         let (outcome, end) = Machine::new(rom_of(&program), BUDGET).run(&mut HighestFirst);
 
         let violation = Illegal::EveryWarpWaiting.into();
-        assert_eq!(outcome, Outcome::Illegal { warp_id: 0, threads: ALL_THREADS, pc: 8, violation });
+        assert_eq!(outcome, Outcome::Illegal { warp_id: 0, threads: ALL_THREADS, pc: 8, violation, with: vec![] });
         assert!(!end.close().unwrap().warps[0].is_done());
     }
 

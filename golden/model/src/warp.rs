@@ -3,7 +3,7 @@ use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::{Illegal, Violation};
 use crate::path::{Path, Split};
-use crate::signals::{Signals, Waiting};
+use crate::signals::{Signals, SignalTarget};
 use crate::thread::{self, CsrContext, Effect, LoadStore, Thread};
 
 // A barrier holds each set of threads as a mask in one word, bit t for thread
@@ -39,7 +39,7 @@ pub struct Warp {
     /// What the warp's last `wait` left it waiting for. The warp takes no
     /// turn until the count reaches the target, and its next turn clears
     /// this (spec/RACES.md §3.1).
-    waiting: Option<Waiting>,
+    waiting: Option<SignalTarget>,
 }
 
 // Constructors
@@ -206,6 +206,8 @@ pub struct Step {
     barrier_write: Option<BarrierWrite>,
     /// The signal a `sig` adds one to.
     sig: Option<usize>,
+    /// What a `wait` waits for, whether or not the count is there already.
+    wait: Option<SignalTarget>,
     /// Where the threads of the active path go next.
     split: Split,
     /// The PC in `next` whose part is the next active path.
@@ -231,13 +233,34 @@ enum Control {
     /// `arrived`, the barrier's *R* before this `bsync`.
     Release { arrived: u32 },
     /// The warp waits, with its active path after the `wait`.
-    Wait(Waiting),
+    Wait(SignalTarget),
 }
 
 impl Step {
     /// Every access the instruction makes to memory (spec/RACES.md §2).
     pub fn accesses(&self) -> &[Access] {
         &self.accesses
+    }
+
+    /// Whether the instruction makes its accesses once for the whole active
+    /// path, not one per thread: an atomic access, `binit` or `bsync`.
+    pub fn accesses_once_for_the_path(&self) -> bool {
+        self.barrier_write.is_some() || self.accesses.iter().any(|a| matches!(a.kind, AccessKind::Atomic { .. }))
+    }
+
+    /// The PC of the instruction.
+    pub fn pc(&self) -> u32 {
+        self.pc
+    }
+
+    /// The signal a `sig` adds one to.
+    pub fn sig(&self) -> Option<usize> {
+        self.sig
+    }
+
+    /// What a `wait` waits for, whether or not the count is there already.
+    pub fn wait(&self) -> Option<SignalTarget> {
+        self.wait
     }
 
     /// Whether the step leaves its warp waiting.
@@ -285,6 +308,7 @@ impl Warp {
         let mut stores = Vec::new();
         let mut barrier_write = None;
         let mut sig = None;
+        let mut wait = None;
         let mut control = None;
 
         // Names `t` in what evaluating it finds illegal.
@@ -442,7 +466,9 @@ impl Warp {
                 }
                 // With the count at the target already, the warp continues
                 // at once.
-                control = signals.eval_wait(uniform_operand(&ids)?, uniform_operand(&targets)?)?.map(Control::Wait);
+                let target = signals.eval_wait(uniform_operand(&ids)?, uniform_operand(&targets)?)?;
+                control = (!signals.reached(target)).then_some(Control::Wait(target));
+                wait = Some(target);
                 uniform(fall_through)
             },
             Binit { rs1, imm } | Bsync { rs1, imm } => {
@@ -515,7 +541,7 @@ impl Warp {
         // The part holding the leader continues (spec/EXECUTION-MODEL.md §2).
         let active_pc = next.pc_of(path.leader_id());
 
-        Ok(Step { pc, effects, accesses, stores, barrier_write, sig, split: next, active_pc, control })
+        Ok(Step { pc, effects, accesses, stores, barrier_write, sig, wait, split: next, active_pc, control })
     }
 
     /// Applies `step`, which [`Warp::eval`] must have computed from this warp,

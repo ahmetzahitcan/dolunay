@@ -73,6 +73,9 @@ pub enum Illegal {
     /// `wdone` is waiting, so none could execute again: a deadlock
     /// (spec/RACES.md §5.3).
     EveryWarpWaiting,
+    /// An access that conflicts with an earlier one of another warp, which does
+    /// not happen before it (spec/RACES.md §4).
+    Race,
 }
 
 /// An illegal act as the observation reports it (CONTRACT.md §4): the rule
@@ -102,7 +105,7 @@ impl Illegal {
             NoSuchSignal | SignalCountOverflow | UnreachableTarget | EveryWarpWaiting => false,
             // A thread's own access, or the path's single access for an
             // atomic, `binit`, `bsync` or `jal`.
-            UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | BarrierRead
+            Race | UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | BarrierRead
             | WriteToWaitingBarrier | BarrierOfAnotherWarp | MisalignedInstructionAddress => true,
             UnwrittenRegister | StoreConflict | NonzeroFrm | UnexpectedThread | ThreadAlreadyArrived => true,
         }

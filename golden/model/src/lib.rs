@@ -11,6 +11,7 @@ pub mod softfloat;
 pub mod thread;
 pub mod warp;
 pub mod path;
+pub mod races;
 pub mod machine;
 pub mod schedule;
 pub mod signals;

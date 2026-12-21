@@ -1,7 +1,7 @@
 # Golden Model Contract
 
 **Status: authoritative for everything under `golden/`.** Written 2026-11-04;
-amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14, 2026-12-16, 2026-12-18 and 2026-12-19 for the redesign. History is in
+amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14, 2026-12-16, 2026-12-18, 2026-12-19 and 2026-12-21 for the redesign. History is in
 git.
 
 This file says what the golden model *is*, what it must guarantee, and what it is
@@ -263,7 +263,7 @@ program       <sha256 of the loaded image>
 geometry      <warps>x<threads>
 termination   all-wdone | timeout | illegal
 illegal       warp <w> threads=0x<mask> pc=0x<hex> [thread=<t>]: <rule broken>
-
+with          warp <w> threads=0x<mask> pc=0x<hex> word=0x<addr> | signal=<s>
 thread <w>.<t> pc=0x<hex> fflags=0x<hex>
 spad          0x<addr> : <hex bytes ...>
 ```
@@ -283,6 +283,29 @@ it is the lowest-ID thread whose store overlaps the store of a thread with a
 lower ID. `thread` is absent when no single thread is at fault: the instruction
 is illegal whichever thread executes it, its operands differ between threads
 where they must be the same, or the act is the path's as a whole.
+
+When an instruction breaks more than one rule, the `illegal` line reports one
+of them, and `thread`, if present, is the first offender of that rule. Which
+rule is reported is not specified.
+
+A `with` line names an earlier instruction that the illegal one breaks a rule
+together with. It appears only for the two rules between warps
+(`spec/RACES.md` §4), directly after the `illegal` line, which names the
+instruction the model refused. Neither line says which warp is wrong.
+
+For a **race** there is one `with` line. `word` is the address of the lowest
+word on which the access of `thread` races, or the path's access if `thread` is
+absent. The line names the latest access in the run to that word that races
+with it. Its `threads` are the threads whose access touches the word.
+
+For a **broken split** of signal `signal` there are two `with` lines, and
+`threads` is every thread of the active path that executed the instruction. If
+a `sig` is refused, they name the lowest-numbered of the first *t* `sig`s that
+does not happen before it, then the `wait` that made the split: the one with
+the largest target *t* below the refused `sig`'s number, and among equals the
+lowest-ID warp's latest. If a `wait` is refused, they name the two `sig`s: the
+lowest-numbered later one that breaks the rule, preceded by the lowest-numbered
+of the first *t* that does not happen before it.
 
 How an observation is compared depends on what it is compared with:
 
