@@ -280,7 +280,9 @@ impl RaceChecker {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::rc::Rc;
+
+use super::*;
     use crate::address_space::{AddressSpace, ROM_SIZE};
     use crate::geometry::SCRATCHPAD_BASE;
     use crate::control_unit::{decode, Csr, Instruction};
@@ -361,7 +363,7 @@ mod tests {
         for (i, w) in words.iter().enumerate() {
             rom[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
         }
-        (Machine::new(AddressSpace::new(rom), 200), starts)
+        (Machine::new(AddressSpace::new(Rc::new(rom)), 200), starts)
     }
 
     /// Picks the first warp of the list that can run, and the lowest ID once

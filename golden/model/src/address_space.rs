@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 use crate::{geometry::{SCRATCHPAD_BASE, SCRATCHPAD_SIZE}, illegal::Illegal};
 
@@ -130,7 +130,7 @@ pub enum BarrierWrite {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddressSpace {
-    rom: [u8; ROM_SIZE],
+    rom: Rc<[u8; ROM_SIZE]>,
     /// Each byte of the scratchpad, `None` until something writes it: reading
     /// it before then is illegal (spec/MEMORY.md §2, "Initial contents").
     scratchpad: Box<[Option<u8>; SCRATCHPAD_SIZE]>,
@@ -147,7 +147,7 @@ fn little_endian(bytes: impl Iterator<Item = u8>) -> u32 {
 }
 
 impl AddressSpace {
-    pub fn new(rom: [u8; ROM_SIZE]) -> AddressSpace {
+    pub fn new(rom: Rc<[u8; ROM_SIZE]>) -> AddressSpace {
         AddressSpace { rom, scratchpad: Box::new([None; SCRATCHPAD_SIZE]), barriers: BTreeMap::new() }
     }
 
@@ -306,13 +306,15 @@ impl AddressSpace {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::rc::Rc;
+
+use super::*;
 
     #[test]
     fn load() {
         let mut rom = [0; ROM_SIZE];
         rom[..4].copy_from_slice(&[0x01, 0x02, 0x03, 0x04]);
-        let address_space = AddressSpace::new(rom);
+        let address_space = AddressSpace::new(Rc::new(rom));
 
         assert_eq!(address_space.load(0x0000_0000, 4), Ok(0x04030201));
         assert_eq!(address_space.load(0x0000_0001, 1), Ok(0x02));
@@ -352,7 +354,7 @@ mod tests {
 
     #[test]
     fn a_store_to_the_scratchpad_reads_back() {
-        let mut address_space = AddressSpace::new([0; ROM_SIZE]);
+        let mut address_space = AddressSpace::new(Rc::new([0; ROM_SIZE]));
         store(&mut address_space, SCRATCHPAD_BASE, 4, 0x0403_0201);
         store(&mut address_space, SCRATCHPAD_BASE + 1, 1, 0xAB);
         store(&mut address_space, SCRATCHPAD_BASE + 6, 2, 0xFFFF_CDEF);
@@ -366,7 +368,7 @@ mod tests {
     fn reading_an_unwritten_scratchpad_byte_is_illegal() {
         // spec/MEMORY.md §2, "Initial contents": every byte read must have
         // been written, so a word with one written byte is still illegal.
-        let mut address_space = AddressSpace::new([0; ROM_SIZE]);
+        let mut address_space = AddressSpace::new(Rc::new([0; ROM_SIZE]));
         assert_eq!(address_space.load(SCRATCHPAD_BASE, 1), Err(Illegal::UnwrittenMemory));
         store(&mut address_space, SCRATCHPAD_BASE, 1, 0x7F);
         assert_eq!(address_space.load(SCRATCHPAD_BASE, 1), Ok(0x7F));
@@ -378,7 +380,7 @@ mod tests {
     fn fetching_from_the_scratchpad_is_illegal() {
         // spec/MEMORY.md §1: code is fetched from the code region only, even
         // when the scratchpad word is written.
-        let mut address_space = AddressSpace::new([0; ROM_SIZE]);
+        let mut address_space = AddressSpace::new(Rc::new([0; ROM_SIZE]));
         store(&mut address_space, SCRATCHPAD_BASE, 4, 0x0000_0013);
         assert_eq!(address_space.fetch(SCRATCHPAD_BASE), Err(Illegal::FetchFromScratchpad));
         assert_eq!(address_space.fetch(0), Ok(0));
@@ -388,19 +390,19 @@ mod tests {
     #[test]
     #[should_panic(expected = "Unaligned access reached address space!")]
     fn unaligned_load_panics() {
-        AddressSpace::new([0; ROM_SIZE]).load(0x0000_0001, 4).ok();
+        AddressSpace::new(Rc::new([0; ROM_SIZE])).load(0x0000_0001, 4).ok();
     }
 
     #[test]
     #[should_panic(expected = "Unaligned access reached address space!")]
     fn unaligned_store_panics() {
-        AddressSpace::new([0; ROM_SIZE]).eval_store(0, SCRATCHPAD_BASE + 1, 4, 0).ok();
+        AddressSpace::new(Rc::new([0; ROM_SIZE])).eval_store(0, SCRATCHPAD_BASE + 1, 4, 0).ok();
     }
 
     /// An address space whose pair at the scratchpad's base holds a barrier
     /// of warp 0 with *E* = {0, 1} and *R* = `arrived`.
     fn with_barrier(arrived: u32) -> AddressSpace {
-        let mut address_space = AddressSpace::new([0; ROM_SIZE]);
+        let mut address_space = AddressSpace::new(Rc::new([0; ROM_SIZE]));
         address_space.commit_barrier_write(BarrierWrite::Init { address: SCRATCHPAD_BASE, owner: 0, expected: 0b11 });
         if arrived != 0 {
             address_space.commit_barrier_write(BarrierWrite::Arrive { address: SCRATCHPAD_BASE, arrived });

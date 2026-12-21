@@ -608,7 +608,9 @@ impl Warp {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::rc::Rc;
+
+use super::*;
     use crate::{address_space::{ROM_SIZE}, geometry::THREADS_PER_WARP};
     use crate::geometry::SCRATCHPAD_BASE;
 
@@ -618,7 +620,7 @@ mod tests {
         for (i, w) in words.iter().enumerate() {
             rom[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
         }
-        AddressSpace::new(rom)
+        AddressSpace::new(Rc::new(rom))
     }
 
     // RV32I encodings (RISC-V unprivileged ISA, "Load and Store Instructions"),

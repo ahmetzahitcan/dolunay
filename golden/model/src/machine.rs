@@ -172,7 +172,9 @@ impl Machine {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::rc::Rc;
+
+use super::*;
     use crate::address_space::{ROM_SIZE};
     use crate::geometry::SCRATCHPAD_BASE;
     use crate::control_unit::{decode, Csr, Instruction};
@@ -201,7 +203,7 @@ mod tests {
         for (i, w) in words.iter().enumerate() {
             rom[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
         }
-        AddressSpace::new(rom)
+        AddressSpace::new(Rc::new(rom))
     }
 
     fn pc_of(machine: &Machine, warp_id: usize) -> u32 {
