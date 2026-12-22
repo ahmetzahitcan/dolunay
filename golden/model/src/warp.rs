@@ -65,6 +65,14 @@ impl Warp {
     pub fn is_waiting(&self, signals: &Signals) -> bool {
         self.waiting.is_some_and(|w| !signals.reached(w))
     }
+
+    /// The warp without a wait that is over in `signals`. It keeps that until
+    /// its next turn, which may never come, and whether it had to wait depends
+    /// on the interleaving. For comparing states.
+    #[cfg(test)]
+    pub(crate) fn without_a_wait_that_is_over(&self, signals: &Signals) -> Warp {
+        Warp { waiting: self.waiting.filter(|&w| !signals.reached(w)), ..self.clone() }
+    }
 }
 
 // Path access methods

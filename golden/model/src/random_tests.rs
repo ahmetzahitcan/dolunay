@@ -1,0 +1,440 @@
+//! Random kernels, each run in several interleavings, to test that the
+//! interleaving changes nothing (spec/RACES.md §5.1–§5.2): a kernel that is
+//! not illegal ends the same way in the same state, and one that is illegal is
+//! illegal in every interleaving, though the act found first may differ.
+//!
+//! This does not find a violation the model invents, if it invents one in
+//! every interleaving.
+
+use std::cell::RefCell;
+
+use crate::control_unit::decode;
+use crate::geometry::{SIGNALS_PER_MACHINE, THREADS_PER_WARP, WARPS_PER_MACHINE};
+use crate::illegal::Illegal;
+use crate::machine::{Machine, Outcome};
+use crate::schedule::{RoundRobin, Schedule};
+use crate::test_code::*;
+
+/// SplitMix64 (Steele, Lea and Flood, OOPSLA 2014): the same numbers from the
+/// same seed on every machine.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ z >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ z >> 31
+    }
+
+    /// A number below `n`.
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len())]
+    }
+
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            items.swap(i, self.below(i + 1));
+        }
+    }
+}
+
+// The registers of a kernel, beside x20 and x21, which `sig` and `wait` use.
+const WARP: u32 = 5; // the warp's ID
+const THREAD: u32 = 6; // the thread's ID
+const LOADED: u32 = 7; // the last word a thread loaded
+const SHARED: u32 = 8; // the last word every thread of the path got
+const MIXED: u32 = 9; // the sum of everything loaded: what is stored
+const BASE: u32 = 10; // the scratchpad's base
+const WORDS: u32 = 11; // the thread's word of the first block
+const BYTES: u32 = 12; // the thread's byte of the first block
+const POINTER: u32 = 14; // the address of an atomic access or a barrier
+
+/// A block is a word per thread.
+const BLOCK: u32 = 4 * THREADS_PER_WARP as u32;
+/// The blocks loads and stores use. One more follows, which their offsets
+/// reach into.
+const BLOCKS: usize = 4;
+/// Where the word that every warp reduces into is, in a block of its own.
+const REDUCED: u32 = BLOCK * (BLOCKS as u32 + 1);
+const BLOCKS_WRITTEN: u32 = BLOCKS as u32 + 2;
+/// Where the barriers are, one pair per warp.
+const BARRIERS: u32 = BLOCK * BLOCKS_WRITTEN;
+
+/// Kernels send signals 0 to `SIGNALS` - 1, and `READY` when the memory is
+/// written.
+const SIGNALS: usize = 3;
+const READY: u32 = SIGNALS as u32;
+
+const ATOMICS: [u32; 8] = [ADD, XOR, OR, AND, MIN, MAX, MINU, MAXU];
+
+struct Kernel {
+    words: Vec<u32>,
+    /// The warps that do more than execute `wdone`: 0 to this minus one.
+    warps: usize,
+    budget: u64,
+}
+
+/// Builds a kernel along one imagined interleaving: each piece of code goes to
+/// the end of a random warp's program, after everything built before it. So a
+/// `wait` for a count that has been reached there cannot deadlock.
+struct Builder<'r> {
+    random: &'r mut Random,
+    programs: Vec<Vec<u32>>,
+    /// How many `sig`s have been built on each signal.
+    counts: [u32; SIGNALS],
+    /// How often, in percent, a warp accesses a block other than its own.
+    sharing: usize,
+    /// Whether only one warp sends each signal, so that no split is broken.
+    owned_signals: bool,
+    /// The operation most reductions of this kernel use.
+    reduction: u32,
+}
+
+impl Builder<'_> {
+    fn offset(&mut self, warp: usize) -> u32 {
+        let block = if self.random.chance(self.sharing) { self.random.below(BLOCKS) } else { warp };
+        // Sometimes a few words on, so that not the same threads meet.
+        let shift = if self.random.chance(20) { self.random.below(4) } else { 0 };
+        BLOCK * block as u32 + 4 * shift as u32
+    }
+
+    /// A random access to memory.
+    fn access(&mut self, warp: usize) -> Vec<u32> {
+        let at = self.offset(warp);
+        match self.random.below(10) {
+            0..=2 => vec![lw(LOADED, WORDS, at), add(MIXED, MIXED, LOADED)],
+            3..=5 => vec![sw(MIXED, WORDS, at)],
+            6 => vec![sb(MIXED, BYTES, at)],
+            7 => vec![lw(SHARED, BASE, at), add(MIXED, MIXED, SHARED)],
+            8 => {
+                let op = self.random.pick(&ATOMICS);
+                let rd = if self.random.chance(50) { SHARED } else { 0 };
+                vec![addi(POINTER, BASE, at), wamo(op, rd, MIXED, POINTER)]
+            }
+            _ => {
+                let op = if self.random.chance(90) { self.reduction } else { self.random.pick(&ATOMICS) };
+                vec![addi(POINTER, BASE, REDUCED), wamo(op, 0, MIXED, POINTER)]
+            }
+        }
+    }
+
+    fn sig(&mut self, warp: usize) -> Vec<u32> {
+        let id = if self.owned_signals { warp } else { self.random.below(SIGNALS) };
+        if id >= SIGNALS {
+            return Vec::new();
+        }
+        self.counts[id] += 1;
+        sig(id as u32).to_vec()
+    }
+
+    fn wait(&mut self) -> Vec<u32> {
+        let id = self.random.below(SIGNALS);
+        let count = self.counts[id];
+        let target = match self.random.below(100) {
+            // Perhaps never reached.
+            0..=1 => count + 1,
+            // Everything so far, most often: that orders the most.
+            2..=79 => count,
+            _ => self.random.below(count as usize + 1) as u32,
+        };
+        wait(id as u32, target).to_vec()
+    }
+
+    /// Thread 0 executes something on its own, and the path combines again.
+    fn diverge(&mut self, warp: usize) -> Vec<u32> {
+        let owner = if self.random.chance(5) { 0 } else { warp };
+        let pair = addi(POINTER, BASE, BARRIERS + 8 * owner as u32);
+        let mut alone = self.access(warp);
+        if self.random.chance(30) {
+            alone.extend(self.sig(warp));
+        }
+        if self.random.chance(20) {
+            alone.push(YIELD);
+        }
+        let mut code = vec![pair, binit(POINTER), bne(THREAD, 0, 4 * (alone.len() as u32 + 1))];
+        code.extend(alone);
+        // An atomic access moves the pointer.
+        code.extend([pair, bsync(POINTER)]);
+        code
+    }
+
+    /// An access that depends on what the path loaded last.
+    fn branch(&mut self, warp: usize) -> Vec<u32> {
+        let access = self.access(warp);
+        let mut code = vec![bne(SHARED, WARP, 4 * (access.len() as u32 + 1))];
+        code.extend(access);
+        code
+    }
+
+    fn piece(&mut self) {
+        let warp = self.random.below(self.programs.len());
+        let code = match self.random.below(100) {
+            0..=44 => self.access(warp),
+            45..=62 => self.sig(warp),
+            63..=80 => self.wait(),
+            81..=88 => self.branch(warp),
+            89..=96 => self.diverge(warp),
+            _ => vec![YIELD],
+        };
+        self.programs[warp].extend(code);
+    }
+}
+
+impl Kernel {
+    fn new(random: &mut Random) -> Self {
+        let warps = 2 + random.below(3);
+        let writes_memory = random.chance(95);
+        let pieces = 4 + random.below(20);
+        let sharing = random.pick(&[0, 5, 20, 60]);
+        let owned_signals = random.chance(50);
+        let reduction = random.pick(&ATOMICS);
+        let endless = random.chance(4).then(|| random.below(warps));
+        // Enough for every kernel that ends, or sometimes not.
+        let budget = if random.chance(5) { 20 + random.below(60) as u64 } else { 400 };
+
+        let mut builder =
+            Builder { random, programs: vec![Vec::new(); warps], counts: [0; SIGNALS], sharing, owned_signals, reduction };
+        for _ in 0..pieces {
+            builder.piece();
+        }
+        let mut programs = builder.programs;
+        if let Some(warp) = endless {
+            programs[warp].push(J_SELF);
+        }
+
+        // The unused warps finish at once.
+        let mut words = vec![CSRR_X5_XWARPID, addi(13, 0, warps as u32), bltu(WARP, 13, 8), WDONE];
+
+        // The remaining warps.
+        words.extend([CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD, SLLI_X11_X6_2, add(WORDS, WORDS, BASE), add(BYTES, THREAD, BASE)]);
+        words.extend([addi(LOADED, 0, 0), addi(SHARED, 0, 0), addi(MIXED, WARP, 1)]);
+        for (warp, program) in programs.iter().enumerate() {
+            let mut code = Vec::new();
+            if writes_memory && warp == 0 {
+                code.extend((0..BLOCKS_WRITTEN).map(|block| sw(THREAD, WORDS, BLOCK * block)));
+                code.extend(sig(READY));
+            } else if writes_memory {
+                code.extend(wait(READY, 1));
+            }
+            code.extend(program);
+            code.push(WDONE);
+            words.extend([addi(13, 0, warp as u32), bne(WARP, 13, 4 * (code.len() as u32 + 1))]);
+            words.extend(code);
+        }
+        Self { words, warps, budget }
+    }
+
+    fn print(&self) {
+        eprintln!("{} warps, a budget of {}:", self.warps, self.budget);
+        for (i, &word) in self.words.iter().enumerate() {
+            eprintln!("{:#6x}  {word:08x}  {:x?}", 4 * i, decode(word).expect("a kernel holds instructions only"));
+        }
+    }
+}
+
+struct LowestFirst;
+
+impl Schedule for LowestFirst {
+    fn next(&mut self, runnable: &[usize]) -> usize {
+        runnable[0]
+    }
+}
+
+struct HighestFirst;
+
+impl Schedule for HighestFirst {
+    fn next(&mut self, runnable: &[usize]) -> usize {
+        runnable[runnable.len() - 1]
+    }
+}
+
+struct RandomTurns(Random);
+
+impl Schedule for RandomTurns {
+    fn next(&mut self, runnable: &[usize]) -> usize {
+        self.0.pick(runnable)
+    }
+}
+
+/// Always the first warp of the list that can run, so that one warp runs as
+/// far as it can before the next.
+struct Priorities(Vec<usize>);
+
+impl Priorities {
+    /// The warps of a kernel in a random order, and then the others.
+    fn new(random: &mut Random, warps: usize) -> Self {
+        let mut order: Vec<usize> = (0..WARPS_PER_MACHINE).collect();
+        random.shuffle(&mut order[..warps]);
+        Self(order)
+    }
+}
+
+impl Schedule for Priorities {
+    fn next(&mut self, runnable: &[usize]) -> usize {
+        self.0.iter().copied().find(|warp| runnable.contains(warp)).expect("the list has every warp")
+    }
+}
+
+/// How the reference run of a kernel ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    AllWdone,
+    Timeout,
+    Race,
+    BrokenSplit,
+    Deadlock,
+    OtherIllegal,
+}
+
+impl End {
+    const ALL: [End; 6] =
+        [End::AllWdone, End::Timeout, End::Race, End::BrokenSplit, End::Deadlock, End::OtherIllegal];
+
+    fn of(outcome: &Outcome) -> Self {
+        match outcome {
+            Outcome::AllWdone => End::AllWdone,
+            Outcome::Timeout => End::Timeout,
+            Outcome::Illegal { violation, .. } => match violation.rule {
+                Illegal::Race => End::Race,
+                Illegal::BrokenSplit => End::BrokenSplit,
+                Illegal::EveryWarpWaiting => End::Deadlock,
+                _ => End::OtherIllegal,
+            },
+        }
+    }
+
+    fn is_illegal(self) -> bool {
+        !matches!(self, End::AllWdone | End::Timeout)
+    }
+}
+
+/// Prints the kernel if a check fails, or the model panics, while it runs.
+struct OnPanic<'k> {
+    seed: u64,
+    kernel: &'k Kernel,
+    order: RefCell<String>,
+}
+
+impl Drop for OnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("seed {}, order: {}", self.seed, self.order.borrow());
+            self.kernel.print();
+        }
+    }
+}
+
+/// Runs the kernel of `seed` in the reference order and in others, checks that
+/// they agree, and returns how it ended in each, the reference first.
+fn check(seed: u64) -> Vec<End> {
+    let mut random = Random(seed);
+    let kernel = Kernel::new(&mut random);
+    let on_panic = OnPanic { seed, kernel: &kernel, order: RefCell::new("round robin".into()) };
+
+    let machine = Machine::new(rom_of(&kernel.words), kernel.budget);
+    let (outcome, reference) = machine.clone().run(&mut RoundRobin::new());
+    let reference = reference.close().unwrap();
+    let mut ends = vec![End::of(&outcome)];
+
+    let mut compare = |order: String, schedule: &mut dyn FnMut(&[usize]) -> usize| {
+        *on_panic.order.borrow_mut() = order;
+        let (other, end) = machine.clone().run(&mut Closure(schedule));
+        if End::of(&outcome).is_illegal() {
+            assert!(End::of(&other).is_illegal(), "the reference run ends as {outcome:?}, and this one as {other:?}");
+        } else {
+            assert_eq!(other, outcome, "the outcomes differ");
+            end.close().unwrap().assert_same_state(&reference);
+        }
+        ends.push(End::of(&other));
+    };
+    compare("lowest first".into(), &mut |runnable| LowestFirst.next(runnable));
+    compare("highest first".into(), &mut |runnable| HighestFirst.next(runnable));
+    for _ in 0..3 {
+        let mut turns = RandomTurns(Random(random.next()));
+        compare(format!("random turns from {}", turns.0.0), &mut |runnable| turns.next(runnable));
+        let mut priorities = Priorities::new(&mut random, kernel.warps);
+        compare(format!("priorities {:?}", &priorities.0[..kernel.warps]), &mut |runnable| priorities.next(runnable));
+    }
+    ends
+}
+
+/// A schedule from a function, since `Machine::run` takes one type.
+struct Closure<'f>(&'f mut dyn FnMut(&[usize]) -> usize);
+
+impl Schedule for Closure<'_> {
+    fn next(&mut self, runnable: &[usize]) -> usize {
+        (self.0)(runnable)
+    }
+}
+
+/// Checks `count` kernels from seed `first` on, on `host_threads` host threads.
+/// Returns how many reference runs ended in each way, in the order of
+/// `End::ALL`, and how many illegal kernels were illegal in different ways in
+/// different orders.
+fn check_all(first: u64, count: u64, host_threads: u64) -> ([usize; End::ALL.len()], usize) {
+    let mut counts = [0; End::ALL.len()];
+    let mut differ = 0;
+    std::thread::scope(|scope| {
+        let checks: Vec<_> = (0..host_threads)
+            .map(|i| {
+                let seeds = (first + i..first + count).step_by(host_threads as usize);
+                scope.spawn(move || seeds.map(check).collect::<Vec<_>>())
+            })
+            .collect();
+        for ends in checks.into_iter().flat_map(|c| c.join().expect("a kernel failed; it is printed above")) {
+            counts[ends[0] as usize] += 1;
+            differ += ends.iter().any(|&end| end != ends[0]) as usize;
+        }
+    });
+    (counts, differ)
+}
+
+#[test]
+fn the_kernels_fit_the_geometry() {
+    assert!(BLOCKS >= 4, "each warp of a kernel has a block of its own");
+    assert!(SIGNALS < SIGNALS_PER_MACHINE && WARPS_PER_MACHINE >= 4);
+    assert!(BARRIERS + 8 * 4 <= 2048, "every offset is an immediate");
+}
+
+#[test]
+fn the_interleaving_of_a_random_kernel_changes_nothing() {
+    const KERNELS: u64 = 240;
+    let (counts, differ) = check_all(0, KERNELS, 8);
+    // Kernels that all end alike would test little. The seeds are fixed, so
+    // only a change to the generator or the model moves these.
+    for (end, at_least) in [
+        (End::AllWdone, 60),
+        (End::Timeout, 4),
+        (End::Race, 50),
+        (End::BrokenSplit, 3),
+        (End::Deadlock, 2),
+        (End::OtherIllegal, 5),
+    ] {
+        assert!(counts[end as usize] >= at_least, "{end:?} is too rare: {counts:?}");
+    }
+    assert!(differ > 0, "no kernel is illegal in different ways");
+}
+
+/// For long runs: `RANDOM_COUNT` kernels from seed `RANDOM_SEED` on, best with
+/// `cargo test --release`.
+#[test]
+#[ignore = "a long run, by hand"]
+fn random_kernels_from_the_environment() {
+    let from = |name: &str, default| std::env::var(name).map_or(default, |v| v.parse().expect("a number"));
+    let host_threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    let (counts, differ) = check_all(from("RANDOM_SEED", 0), from("RANDOM_COUNT", 1000), host_threads as u64);
+    for end in End::ALL {
+        println!("{end:?}: {}", counts[end as usize]);
+    }
+    println!("illegal in different ways: {differ}");
+}

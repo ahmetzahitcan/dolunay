@@ -158,15 +158,16 @@ impl Machine {
     /// which later instruction is a race.
     #[cfg(test)]
     #[track_caller]
-    pub(crate) fn assert_same_state(&self, other: &Self) {
+    pub(crate) fn assert_same_state(&self, machine: &Self) {
         // Exhaustive, so that a new field must be classified here.
         let Self { warps, address_space, signals, budgets, races: _ } = self;
-        for (warp, other) in warps.iter().zip(&other.warps) {
-            assert!(warp == other, "warp {} differs", warp.warp_id);
+        for (warp, other) in warps.iter().zip(&machine.warps) {
+            let same = warp.without_a_wait_that_is_over(signals) == other.without_a_wait_that_is_over(&machine.signals);
+            assert!(same, "warp {} differs", warp.warp_id);
         }
-        assert!(*address_space == other.address_space, "the address spaces differ");
-        assert_eq!(*signals, other.signals, "the signals differ");
-        assert_eq!(*budgets, other.budgets, "the budgets differ");
+        assert!(*address_space == machine.address_space, "the address spaces differ");
+        assert_eq!(*signals, machine.signals, "the signals differ");
+        assert_eq!(*budgets, machine.budgets, "the budgets differ");
     }
 }
 

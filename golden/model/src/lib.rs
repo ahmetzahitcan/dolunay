@@ -18,4 +18,6 @@ pub mod signals;
 pub mod inspector;
 
 #[cfg(test)]
+mod random_tests;
+#[cfg(test)]
 mod test_code;
