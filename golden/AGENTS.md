@@ -173,12 +173,12 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     `spec/RACES.md` §5.3). `run` returns an `Outcome` (`AllWdone`, `Timeout` or `Illegal`)
     with an `Inspector` of the final state.
   - `src/races.rs`: `RaceChecker`, which watches a run for races between warps
-    with vector clocks (`spec/RACES.md` §5.2). `Machine::turn` calls `check`
+    and broken splits of signals, with vector clocks (`spec/RACES.md` §5.2). `Machine::turn` calls `check`
     after a step is evaluated and `record` before it commits. It is not part
     of the machine's state, so `Machine` has no `==`: tests compare states
     with `Machine::assert_same_state`, which leaves it out. It covers
     loads, stores, atomic accesses, `binit` and `bsync`, and the order that
-    `sig` and `wait` give them; it does not check the split rule.
+    `sig` and `wait` give them, and the split rule (`spec/RACES.md` §3.1).
   - `src/schedule.rs`: the `Schedule` trait, which picks the warp that takes
     the next turn, and `RoundRobin`, the reference run's: turns in order of
     ID.
@@ -210,8 +210,7 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   `spec/MEMORY.md` §4.
 - Warps run in any interleaving (`spec/RACES.md`). `RoundRobin`
   is the model's own choice of interleaving, which the spec
-  allows (`spec/RACES.md` §5.2). Not implemented yet: detecting broken splits
-  (`spec/RACES.md` §5.2);
+  allows (`spec/RACES.md` §5.2). Not implemented yet:
   the deadlocks of waits for transfers (`CONTRACT.md` §1, guarantee 2), which
   arrive with DMA; and running other interleavings as a
   sanity check (`spec/RACES.md` §5.2).

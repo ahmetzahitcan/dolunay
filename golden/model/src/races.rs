@@ -1,8 +1,6 @@
-//! Finds races between warps (spec/RACES.md §4) in the run the machine takes,
-//! with vector clocks (§5.2). The checker only watches the run: it is no part
+//! Finds races between warps (spec/RACES.md §4) and broken splits of signals
+//! (§3.1) in the run the machine takes, with vector clocks (§5.2). The checker only watches the run: it is no part
 //! of the machine's state, and the observation never shows it.
-//!
-//! Not written yet: the split rule of signals (§3.1).
 
 use std::collections::BTreeMap;
 
@@ -28,11 +26,20 @@ fn join(clock: &mut Clock, other: &Clock) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Earlier {
     pub warp_id: usize,
-    /// The threads whose access touches `word`, bit t for thread t.
+    /// Bit t for thread t: for a word, the threads whose access touches it;
+    /// for a signal, every thread of the path.
     pub threads: u32,
     pub pc: u32,
-    /// The address of the word both access.
-    pub word: u32,
+    pub on: Shared,
+}
+
+/// What an illegal instruction and the earlier one are both on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shared {
+    /// The word at this address.
+    Word(u32),
+    /// The signal with this ID.
+    Signal(usize),
 }
 
 /// What an access does to a word, as far as races go (spec/RACES.md §2).
@@ -102,12 +109,56 @@ struct Word {
     exempt: BTreeMap<usize, Vec<(AtomicOp, Past)>>,
 }
 
+/// A `sig` or a `wait`, as a `with` line names it.
+#[derive(Debug, Clone, Copy)]
+struct Executed {
+    warp_id: usize,
+    threads: u32,
+    pc: u32,
+}
+
+impl Executed {
+    fn new(warp_id: usize, step: &Step) -> Self {
+        Self { warp_id, threads: step.threads(), pc: step.pc() }
+    }
+
+    fn on(self, id: usize) -> Earlier {
+        let Self { warp_id, threads, pc } = self;
+        Earlier { warp_id, threads, pc, on: Shared::Signal(id) }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Sig {
+    by: Executed,
+    /// The clock of its warp at the `sig`.
+    clock: Clock,
+    /// The join of the clocks of this `sig` and every one before it on its
+    /// signal.
+    joined: Clock,
+}
+
+impl Sig {
+    /// Whether the `sig` happens before what a warp does at `clock`.
+    fn happens_before(&self, clock: &Clock) -> bool {
+        self.clock[self.by.warp_id] <= clock[self.by.warp_id]
+    }
+}
+
+/// What the checker remembers of one signal.
+#[derive(Debug, Clone, Default)]
+struct Signal {
+    /// Every `sig` on it: the *j*-th is at *j* - 1.
+    sigs: Vec<Sig>,
+    /// By target, every split made so far, with the `wait` that a report of it
+    /// names: the lowest-ID warp's latest (CONTRACT.md §4).
+    splits: BTreeMap<usize, Executed>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RaceChecker {
     clocks: [Clock; WARPS_PER_MACHINE],
-    /// For each signal, by *j* - 1: the join of the clocks of its first *j*
-    /// `sig`s.
-    joins: [Vec<Clock>; SIGNALS_PER_MACHINE],
+    signals: [Signal; SIGNALS_PER_MACHINE],
     /// The `wait` each warp waits in, until the `sig` that ends it.
     waits: [Option<SignalTarget>; WARPS_PER_MACHINE],
     /// One per word of the scratchpad, by [`word_index`]. A slice, not an
@@ -154,7 +205,7 @@ impl RaceChecker {
         });
         Self {
             clocks,
-            joins: std::array::from_fn(|_| Vec::new()),
+            signals: std::array::from_fn(|_| Signal::default()),
             waits: [None; WARPS_PER_MACHINE],
             words: vec![Word::default(); SCRATCHPAD_SIZE / 4].into_boxed_slice(),
             turns: 0,
@@ -162,9 +213,50 @@ impl RaceChecker {
     }
 
     /// Checks `step`, the next of warp `warp_id`, against every instruction
-    /// recorded so far. A race is returned with the earlier access it is with
-    /// (CONTRACT.md §4).
-    pub fn check(&self, warp_id: usize, step: &Step) -> Result<(), (Violation, Earlier)> {
+    /// recorded so far. A race or a broken split is returned with the earlier
+    /// instructions it is with, as CONTRACT.md §4 picks and orders them.
+    pub fn check(&self, warp_id: usize, step: &Step) -> Result<(), (Violation, Vec<Earlier>)> {
+        self.check_accesses(warp_id, step).map_err(|(violation, earlier)| (violation, vec![earlier]))?;
+        let broken = |with: [Earlier; 2]| (Illegal::BrokenSplit.into(), with.to_vec());
+        if let Some(id) = step.sig() {
+            self.check_sig(warp_id, id).map_err(broken)?;
+        }
+        if let Some(target) = step.wait() {
+            self.check_wait(target).map_err(broken)?;
+        }
+        Ok(())
+    }
+
+    /// Checks a `sig` on signal `id` against the splits made before it. The
+    /// largest is enough: the `sig`s before any other are before it too.
+    fn check_sig(&self, warp_id: usize, id: usize) -> Result<(), [Earlier; 2]> {
+        let Signal { sigs, splits } = &self.signals[id];
+        // This `sig` is number `sigs.len() + 1`.
+        let Some((&target, wait)) = splits.range(..=sigs.len()).next_back() else { return Ok(()) };
+        match sigs[..target].iter().find(|sig| !sig.happens_before(&self.clocks[warp_id])) {
+            Some(sig) => Err([sig.by.on(id), wait.on(id)]),
+            None => Ok(()),
+        }
+    }
+
+    /// Checks the split a `wait` makes against the `sig`s already past it.
+    fn check_wait(&self, SignalTarget { id, target }: SignalTarget) -> Result<(), [Earlier; 2]> {
+        let Signal { sigs, splits } = &self.signals[id];
+        let target = target as usize;
+        // Every `sig` past a split made before was checked when it came.
+        if target >= sigs.len() || splits.contains_key(&target) {
+            return Ok(());
+        }
+        let (before, after) = sigs.split_at(target);
+        for later in after {
+            if let Some(sig) = before.iter().find(|sig| !sig.happens_before(&later.clock)) {
+                return Err([sig.by.on(id), later.by.on(id)]);
+            }
+        }
+        Ok(())
+    }
+
+    fn check_accesses(&self, warp_id: usize, step: &Step) -> Result<(), (Violation, Earlier)> {
         // The accesses are in order of thread ID, so the first that races is
         // the first offender's.
         for access in step.accesses().iter().filter(|a| is_checked(a)) {
@@ -176,7 +268,7 @@ impl RaceChecker {
                     Illegal::Race.with_culprit(access.thread_ids[0])
                 };
                 let Past { threads, pc, .. } = past;
-                return Err((violation, Earlier { warp_id, threads, pc, word }));
+                return Err((violation, Earlier { warp_id, threads, pc, on: Shared::Word(word) }));
             }
         }
         Ok(())
@@ -207,10 +299,10 @@ impl RaceChecker {
     pub fn record(&mut self, warp_id: usize, step: &Step) {
         self.record_accesses(warp_id, step);
         if let Some(id) = step.sig() {
-            self.record_sig(warp_id, id);
+            self.record_sig(id, Executed::new(warp_id, step));
         }
         if let Some(target) = step.wait() {
-            self.record_wait(warp_id, target);
+            self.record_wait(target, Executed::new(warp_id, step));
         }
     }
 
@@ -252,14 +344,18 @@ impl RaceChecker {
 
     /// Everything the warp did up to this `sig` happens before every `wait`
     /// that counts it (spec/RACES.md §3, edge 4).
-    fn record_sig(&mut self, warp_id: usize, id: usize) {
-        let mut joined = self.joins[id].last().copied().unwrap_or([0; WARPS_PER_MACHINE]);
-        join(&mut joined, &self.clocks[warp_id]);
-        self.joins[id].push(joined);
+    fn record_sig(&mut self, id: usize, by: Executed) {
+        let sigs = &mut self.signals[id].sigs;
+        let clock = self.clocks[by.warp_id];
+        let mut joined = clock;
+        if let Some(last) = sigs.last() {
+            join(&mut joined, &last.joined);
+        }
+        sigs.push(Sig { by, clock, joined });
         // What the warp does from here on is after the `sig`.
-        self.clocks[warp_id][warp_id] += 1;
+        self.clocks[by.warp_id][by.warp_id] += 1;
 
-        let ended = SignalTarget { id, target: self.joins[id].len() as u32 };
+        let ended = SignalTarget { id, target: sigs.len() as u32 };
         for (clock, wait) in self.clocks.iter_mut().zip(&mut self.waits) {
             if *wait == Some(ended) {
                 join(clock, &joined);
@@ -268,12 +364,17 @@ impl RaceChecker {
         }
     }
 
-    fn record_wait(&mut self, warp_id: usize, target: SignalTarget) {
-        // A target of zero waits for no `sig`.
-        let Some(last) = (target.target as usize).checked_sub(1) else { return };
-        match self.joins[target.id].get(last) {
-            Some(joined) => join(&mut self.clocks[warp_id], joined),
-            None => self.waits[warp_id] = Some(target),
+    fn record_wait(&mut self, target: SignalTarget, by: Executed) {
+        let Signal { sigs, splits } = &mut self.signals[target.id];
+        let count = target.target as usize;
+        // A target of zero waits for no `sig`, and splits nothing.
+        let Some(last) = count.checked_sub(1) else { return };
+        if splits.get(&count).is_none_or(|named| by.warp_id <= named.warp_id) {
+            splits.insert(count, by);
+        }
+        match sigs.get(last) {
+            Some(sig) => join(&mut self.clocks[by.warp_id], &sig.joined),
+            None => self.waits[by.warp_id] = Some(target),
         }
     }
 }
@@ -282,7 +383,7 @@ impl RaceChecker {
 mod tests {
     use std::rc::Rc;
 
-use super::*;
+    use super::*;
     use crate::address_space::{AddressSpace, ROM_SIZE};
     use crate::geometry::SCRATCHPAD_BASE;
     use crate::control_unit::{decode, Csr, Instruction};
@@ -411,7 +512,7 @@ use super::*;
     fn a_load_races_with_an_unordered_store_and_changes_nothing() {
         let (machine, pcs) = machine_of(&[&[sw(WORDS, 0)], &[lw(WORDS, 0)]]);
         let (outcome, end) = run(&machine, &[0, 1]);
-        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], word: SCRATCHPAD_BASE };
+        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], on: Shared::Word(SCRATCHPAD_BASE) };
         assert_eq!(outcome, race(1, pcs[1], Some(0), with));
         assert_eq!(end.warp(1).active_path().pc(), pcs[1]);
         assert_eq!(end.warp(1).thread(0).xreg(7), None);
@@ -422,7 +523,7 @@ use super::*;
         let (machine, pcs) = machine_of(&[&[sw(WORDS, 0)], &[sw(WORDS, 0)]]);
         for (order, first, second) in [(&[0, 1], 0, 1), (&[1, 0], 1, 0)] {
             let (outcome, end) = run(&machine, order);
-            let with = Earlier { warp_id: first, threads: 1, pc: pcs[first], word: SCRATCHPAD_BASE };
+            let with = Earlier { warp_id: first, threads: 1, pc: pcs[first], on: Shared::Word(SCRATCHPAD_BASE) };
             assert_eq!(outcome, race(second, pcs[second], Some(0), with));
             assert_eq!(end.load_word(SCRATCHPAD_BASE), Some(first as u32));
         }
@@ -438,11 +539,11 @@ use super::*;
         let (machine, pcs) = machine_of(&[&[sw(WORDS, 0), s0, s1, sw(WORDS, 0)], &reader, &reader]);
         for (order, latest) in [(&[1, 2, 0], 2), (&[2, 1, 0], 1)] {
             // The later of its two loads.
-            let with = Earlier { warp_id: latest, threads: 1, pc: pcs[latest] + 16, word: SCRATCHPAD_BASE };
+            let with = Earlier { warp_id: latest, threads: 1, pc: pcs[latest] + 16, on: Shared::Word(SCRATCHPAD_BASE) };
             assert_eq!(run(&machine, order).0, race(0, pcs[0] + 12, Some(0), with));
         }
         // Run first, the store is what the reads race with.
-        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0] + 12, word: SCRATCHPAD_BASE };
+        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0] + 12, on: Shared::Word(SCRATCHPAD_BASE) };
         assert_eq!(run(&machine, &[0, 1, 2]).0, race(1, pcs[1] + 12, Some(0), with));
     }
 
@@ -460,7 +561,7 @@ use super::*;
     #[test]
     fn different_bytes_of_one_word_race() {
         let (machine, pcs) = machine_of(&[&[sb(WORDS, 0)], &[sb(WORDS, 1)]]);
-        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], word: SCRATCHPAD_BASE };
+        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], on: Shared::Word(SCRATCHPAD_BASE) };
         assert_eq!(run(&machine, &[0, 1]).0, race(1, pcs[1], Some(0), with));
     }
 
@@ -468,7 +569,7 @@ use super::*;
     fn a_with_line_names_every_thread_that_touches_the_word() {
         // One byte per thread, so threads 0 to 3 share the first word.
         let (machine, pcs) = machine_of(&[&[sb(BYTES, 0)], &[sb(BYTES, 0)]]);
-        let with = Earlier { warp_id: 0, threads: 0b1111, pc: pcs[0], word: SCRATCHPAD_BASE };
+        let with = Earlier { warp_id: 0, threads: 0b1111, pc: pcs[0], on: Shared::Word(SCRATCHPAD_BASE) };
         assert_eq!(run(&machine, &[0, 1]).0, race(1, pcs[1], Some(0), with));
     }
 
@@ -478,18 +579,18 @@ use super::*;
         let last = THREADS_PER_WARP - 1;
         let offset = 4 * last as u32;
         let (machine, pcs) = machine_of(&[&[sw(WORDS, offset)], &[sw(WORDS, 0)]]);
-        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], word: SCRATCHPAD_BASE + offset };
+        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], on: Shared::Word(SCRATCHPAD_BASE + offset) };
         assert_eq!(run(&machine, &[0, 1]).0, race(1, pcs[1], Some(last), with));
     }
 
     #[test]
     fn a_binit_that_races_has_no_culprit() {
         let (machine, pcs) = machine_of(&[&[sw(WORDS, 0)], &[binit(10)]]);
-        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], word: SCRATCHPAD_BASE };
+        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], on: Shared::Word(SCRATCHPAD_BASE) };
         assert_eq!(run(&machine, &[0, 1]).0, race(1, pcs[1], None, with));
         // Only the second word of the pair is shared.
         let (machine, pcs) = machine_of(&[&[sw(WORDS, 4)], &[binit(10)]]);
-        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], word: SCRATCHPAD_BASE + 4 };
+        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], on: Shared::Word(SCRATCHPAD_BASE + 4) };
         assert_eq!(run(&machine, &[0, 1]).0, race(1, pcs[1], None, with));
     }
 
@@ -512,7 +613,7 @@ use super::*;
         for (target, covered) in [(0, false), (1, false), (2, true)] {
             let [w0, w1, w2] = wait(5, target);
             let (machine, pcs) = machine_of(&[&[s0, s1, sw(WORDS, 0), s0, s1], &[w0, w1, w2, lw(WORDS, 0)]]);
-            let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0] + 8, word: SCRATCHPAD_BASE };
+            let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0] + 8, on: Shared::Word(SCRATCHPAD_BASE) };
             let expected = if covered { Outcome::AllWdone } else { race(1, pcs[1] + 12, Some(0), with) };
             assert_eq!(run(&machine, &[0, 1]).0, expected, "target {target}");
         }
@@ -562,7 +663,7 @@ use super::*;
     fn an_atomic_that_returns_the_old_value_races() {
         let (machine, pcs) = after_the_first_write(&[&[], &[wamo(ADD, 0)], &[wamo(ADD, 7)]]);
         for (order, first, second) in [(&[0, 1, 2], 1, 2), (&[0, 2, 1], 2, 1)] {
-            let with = Earlier { warp_id: first, threads: ALL_THREADS, pc: pcs[first], word: SCRATCHPAD_BASE };
+            let with = Earlier { warp_id: first, threads: ALL_THREADS, pc: pcs[first], on: Shared::Word(SCRATCHPAD_BASE) };
             assert_eq!(run(&machine, order).0, race(second, pcs[second], None, with));
         }
     }
@@ -571,7 +672,7 @@ use super::*;
     fn atomics_of_different_operations_race() {
         let (machine, pcs) = after_the_first_write(&[&[], &[wamo(ADD, 0)], &[wamo(OR, 0)]]);
         for (order, first, second) in [(&[0, 1, 2], 1, 2), (&[0, 2, 1], 2, 1)] {
-            let with = Earlier { warp_id: first, threads: ALL_THREADS, pc: pcs[first], word: SCRATCHPAD_BASE };
+            let with = Earlier { warp_id: first, threads: ALL_THREADS, pc: pcs[first], on: Shared::Word(SCRATCHPAD_BASE) };
             assert_eq!(run(&machine, order).0, race(second, pcs[second], None, with));
         }
     }
@@ -580,32 +681,36 @@ use super::*;
     fn an_atomic_races_with_an_unordered_load_or_store() {
         for other in [lw(WORDS, 0), sw(WORDS, 0)] {
             let (machine, pcs) = after_the_first_write(&[&[], &[wamo(ADD, 0)], &[other]]);
-            let with = Earlier { warp_id: 1, threads: ALL_THREADS, pc: pcs[1], word: SCRATCHPAD_BASE };
+            let with = Earlier { warp_id: 1, threads: ALL_THREADS, pc: pcs[1], on: Shared::Word(SCRATCHPAD_BASE) };
             assert_eq!(run(&machine, &[0, 1, 2]).0, race(2, pcs[2], Some(0), with), "{other:08x}");
-            let with = Earlier { warp_id: 2, threads: 1, pc: pcs[2], word: SCRATCHPAD_BASE };
+            let with = Earlier { warp_id: 2, threads: 1, pc: pcs[2], on: Shared::Word(SCRATCHPAD_BASE) };
             assert_eq!(run(&machine, &[0, 2, 1]).0, race(1, pcs[1], None, with), "{other:08x}");
         }
     }
 
     #[test]
     fn a_reduction_is_read_after_a_wait_for_every_warp() {
-        let [t0, t1] = sig(6);
-        let adder = [wamo(ADD, 0), t0, t1];
-        for (target, covered) in [(2, true), (1, false)] {
-            let [v0, v1, v2] = wait(6, target);
-            let (machine, pcs) = after_the_first_write(&[&[v0, v1, v2, lw(WORDS, 0)], &adder, &adder]);
-            // The load comes before warp 2's add, and then after it.
+        // Each adder has a signal of its own, so that a reader that waits for
+        // one of them only races, and splits nothing.
+        let adder = |id| [&[wamo(ADD, 0)][..], &sig(id)].concat();
+        for covered in [true, false] {
+            let waits = if covered { [wait(6, 1), wait(7, 1)].concat() } else { wait(6, 1).to_vec() };
+            let load = 4 * waits.len() as u32;
+            let reader = [&waits[..], &[lw(WORDS, 0)]].concat();
+            let (machine, pcs) = after_the_first_write(&[&reader, &adder(6), &adder(7)]);
+            // The load comes before warp 2's add if it does not wait for it,
+            // and then after it.
             for order in [&[0, 1, 2], &[1, 2, 0]] {
                 let (outcome, end) = run(&machine, order);
                 if covered {
                     assert_eq!(outcome, Outcome::AllWdone);
                     assert_eq!(end.warp(0).thread(0).xreg(7), Some(3 * T));
                 } else if order[0] == 0 {
-                    let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0] + 12, word: SCRATCHPAD_BASE };
+                    let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0] + load, on: Shared::Word(SCRATCHPAD_BASE) };
                     assert_eq!(outcome, race(2, pcs[2], None, with));
                 } else {
-                    let with = Earlier { warp_id: 2, threads: ALL_THREADS, pc: pcs[2], word: SCRATCHPAD_BASE };
-                    assert_eq!(outcome, race(0, pcs[0] + 12, Some(0), with));
+                    let with = Earlier { warp_id: 2, threads: ALL_THREADS, pc: pcs[2], on: Shared::Word(SCRATCHPAD_BASE) };
+                    assert_eq!(outcome, race(0, pcs[0] + load, Some(0), with));
                 }
             }
         }
@@ -619,7 +724,7 @@ use super::*;
         let [w0, w1, w2] = wait(5, 2);
         let (machine, pcs) =
             after_the_first_write(&[&[sw(WORDS, 0), s0, s1], &[w0, w1, w2, wamo(ADD, 0)], &[wamo(ADD, 0)]]);
-        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], word: SCRATCHPAD_BASE };
+        let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], on: Shared::Word(SCRATCHPAD_BASE) };
         assert_eq!(run(&machine, &[0, 1, 2]).0, race(2, pcs[2], None, with));
     }
 
@@ -628,7 +733,108 @@ use super::*;
         // Warp 1 adds and then ors; warp 2's or is exempt against that or, but
         // not against the add.
         let (machine, pcs) = after_the_first_write(&[&[], &[wamo(ADD, 0), wamo(OR, 0)], &[wamo(OR, 0)]]);
-        let with = Earlier { warp_id: 1, threads: ALL_THREADS, pc: pcs[1], word: SCRATCHPAD_BASE };
+        let with = Earlier { warp_id: 1, threads: ALL_THREADS, pc: pcs[1], on: Shared::Word(SCRATCHPAD_BASE) };
         assert_eq!(run(&machine, &[0, 1, 2]).0, race(2, pcs[2], None, with));
+    }
+
+    // Splits (spec/RACES.md §3.1).
+
+    /// Signal 5's `sig` or `wait` at `pc` of warp `warp_id`, on a `with` line.
+    fn on_5(warp_id: usize, pc: u32) -> Earlier {
+        Earlier { warp_id, threads: ALL_THREADS, pc, on: Shared::Signal(5) }
+    }
+
+    fn broken_split(warp_id: usize, pc: u32, with: [Earlier; 2]) -> Outcome {
+        let violation = Violation { rule: Illegal::BrokenSplit, culprit: None };
+        Outcome::Illegal { warp_id, threads: ALL_THREADS, pc, violation, with: with.to_vec() }
+    }
+
+    // Where `sig` and `wait` are in the words their helpers give.
+    const SIG: u32 = 4;
+    const WAIT: u32 = 8;
+
+    #[test]
+    fn a_wait_that_splits_unordered_sigs_is_illegal() {
+        let (machine, pcs) = machine_of(&[&sig(5), &sig(5), &wait(5, 1)]);
+        let sig_0 = on_5(0, pcs[0] + SIG);
+        let sig_1 = on_5(1, pcs[1] + SIG);
+        let wait_2 = on_5(2, pcs[2] + WAIT);
+        // Both sigs come before the wait, which is refused.
+        assert_eq!(run(&machine, &[0, 1, 2]).0, broken_split(2, wait_2.pc, [sig_0, sig_1]));
+        assert_eq!(run(&machine, &[1, 0, 2]).0, broken_split(2, wait_2.pc, [sig_1, sig_0]));
+        // The wait comes before the second sig, or before both: that sig is
+        // refused, and does not count.
+        for order in [&[0, 2, 1], &[2, 0, 1]] {
+            let (outcome, end) = run(&machine, order);
+            assert_eq!(outcome, broken_split(1, sig_1.pc, [sig_0, wait_2]));
+            assert_eq!(end.signal_count(5), 1);
+        }
+    }
+
+    #[test]
+    fn unordered_sigs_on_one_side_of_every_split_are_legal() {
+        // A target of zero splits nothing.
+        for target in [0, 2] {
+            let (machine, _) = machine_of(&[&sig(5), &sig(5), &wait(5, target)]);
+            for order in [&[0, 1, 2], &[0, 2, 1], &[2, 1, 0]] {
+                assert_eq!(run(&machine, order).0, Outcome::AllWdone, "target {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_barrier_over_warps_built_from_signals_is_legal() {
+        // spec/RACES.md §6, for three warps and two rounds.
+        let warp = [&sig(5)[..], &wait(5, 3), &sig(5), &wait(5, 6)].concat();
+        let (machine, _) = machine_of(&[&warp, &warp, &warp]);
+        for order in [&[0, 1, 2], &[2, 1, 0], &[1, 2, 0]] {
+            assert_eq!(run(&machine, order).0, Outcome::AllWdone);
+        }
+    }
+
+    #[test]
+    fn another_signal_can_order_the_sigs_of_a_split() {
+        // Warp 1's sig 5 is after warp 0's only if warp 0 sends 6 after it.
+        let warp_1 = [&wait(6, 1)[..], &sig(5)].concat();
+        for (warp_0, ordered) in [([sig(5), sig(6)].concat(), true), ([sig(6), sig(5)].concat(), false)] {
+            let (machine, pcs) = machine_of(&[&warp_0, &warp_1, &wait(5, 1)]);
+            let expected = if ordered {
+                Outcome::AllWdone
+            } else {
+                broken_split(2, pcs[2] + WAIT, [on_5(0, pcs[0] + 8 + SIG), on_5(1, pcs[1] + 12 + SIG)])
+            };
+            assert_eq!(run(&machine, &[0, 1, 2]).0, expected);
+        }
+    }
+
+    #[test]
+    fn a_broken_split_names_the_first_sig_that_is_not_before() {
+        // Warp 3's sig is after warp 0's, the first, but not warp 1's.
+        let (machine, pcs) =
+            machine_of(&[&[sig(5), sig(6)].concat(), &sig(5), &wait(5, 2), &[&wait(6, 1)[..], &sig(5)].concat()]);
+        let sig_1 = on_5(1, pcs[1] + SIG);
+        let wait_2 = on_5(2, pcs[2] + WAIT);
+        let sig_3 = on_5(3, pcs[3] + 12 + SIG);
+        assert_eq!(run(&machine, &[0, 1, 3, 2]).0, broken_split(2, wait_2.pc, [sig_1, sig_3]));
+        assert_eq!(run(&machine, &[0, 1, 2, 3]).0, broken_split(3, sig_3.pc, [sig_1, wait_2]));
+    }
+
+    #[test]
+    fn a_refused_sig_names_the_wait_of_the_largest_split() {
+        let (machine, pcs) = machine_of(&[&[sig(5), sig(5)].concat(), &wait(5, 1), &wait(5, 2), &sig(5)]);
+        let with = [on_5(0, pcs[0] + SIG), on_5(2, pcs[2] + WAIT)];
+        for order in [&[0, 1, 2, 3], &[0, 2, 1, 3]] {
+            assert_eq!(run(&machine, order).0, broken_split(3, pcs[3] + SIG, with));
+        }
+    }
+
+    #[test]
+    fn of_equal_splits_the_lowest_warp_s_latest_wait_is_named() {
+        let twice = [wait(5, 1), wait(5, 1)].concat();
+        let (machine, pcs) = machine_of(&[&sig(5), &twice, &twice, &sig(5)]);
+        let with = [on_5(0, pcs[0] + SIG), on_5(1, pcs[1] + 12 + WAIT)];
+        for order in [&[0, 1, 2, 3], &[0, 2, 1, 3]] {
+            assert_eq!(run(&machine, order).0, broken_split(3, pcs[3] + SIG, with));
+        }
     }
 }

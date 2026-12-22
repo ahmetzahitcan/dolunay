@@ -136,7 +136,7 @@ impl Machine {
         if self.deadlocks(warp_id, &step) {
             return Err(illegal(Illegal::EveryWarpWaiting.into(), vec![]));
         }
-        self.races.check(warp_id, &step).map_err(|(violation, earlier)| illegal(violation, vec![earlier]))?;
+        self.races.check(warp_id, &step).map_err(|(violation, with)| illegal(violation, with))?;
 
         self.races.record(warp_id, &step);
         self.warps[warp_id].commit(step, &mut self.address_space, &mut self.signals);
@@ -174,7 +174,7 @@ impl Machine {
 mod tests {
     use std::rc::Rc;
 
-use super::*;
+    use super::*;
     use crate::address_space::{ROM_SIZE};
     use crate::geometry::SCRATCHPAD_BASE;
     use crate::control_unit::{decode, Csr, Instruction};

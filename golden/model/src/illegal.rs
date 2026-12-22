@@ -76,6 +76,9 @@ pub enum Illegal {
     /// An access that conflicts with an earlier one of another warp, which does
     /// not happen before it (spec/RACES.md §4).
     Race,
+    /// A `sig` or `wait` that leaves a split of a signal with a `sig` before it
+    /// that does not happen before one after it (spec/RACES.md §3.1).
+    BrokenSplit,
 }
 
 /// An illegal act as the observation reports it (CONTRACT.md §4): the rule
@@ -102,7 +105,7 @@ impl Illegal {
             FetchFromScratchpad | NonUniformOperand | PartialWdone | NoBarrier
             | BlockWithNoPausedPath | ReleaseAtDifferentInstructions => false,
             // Acts on the machine's signals, once for the path.
-            NoSuchSignal | SignalCountOverflow | UnreachableTarget | EveryWarpWaiting => false,
+            NoSuchSignal | SignalCountOverflow | UnreachableTarget | EveryWarpWaiting | BrokenSplit => false,
             // A thread's own access, or the path's single access for an
             // atomic, `binit`, `bsync` or `jal`.
             Race | UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | BarrierRead

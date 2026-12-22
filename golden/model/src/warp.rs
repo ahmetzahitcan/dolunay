@@ -194,6 +194,8 @@ impl Warp {
 pub struct Step {
     /// The PC of the active path the step was computed from.
     pc: u32,
+    /// The threads of that path, bit t for thread t.
+    threads: u32,
     /// The effects on each thread of the active path, by thread ID.
     effects: Vec<(usize, Vec<Effect>)>,
     /// Every access the instruction makes to memory, each thread's in the
@@ -251,6 +253,11 @@ impl Step {
     /// The PC of the instruction.
     pub fn pc(&self) -> u32 {
         self.pc
+    }
+
+    /// The threads of the path that executes it, bit t for thread t.
+    pub fn threads(&self) -> u32 {
+        self.threads
     }
 
     /// The signal a `sig` adds one to.
@@ -541,7 +548,7 @@ impl Warp {
         // The part holding the leader continues (spec/EXECUTION-MODEL.md §2).
         let active_pc = next.pc_of(path.leader_id());
 
-        Ok(Step { pc, effects, accesses, stores, barrier_write, sig, wait, split: next, active_pc, control })
+        Ok(Step { pc, threads: thread_mask(path), effects, accesses, stores, barrier_write, sig, wait, split: next, active_pc, control })
     }
 
     /// Applies `step`, which [`Warp::eval`] must have computed from this warp,
@@ -610,7 +617,7 @@ impl Warp {
 mod tests {
     use std::rc::Rc;
 
-use super::*;
+    use super::*;
     use crate::{address_space::{ROM_SIZE}, geometry::THREADS_PER_WARP};
     use crate::geometry::SCRATCHPAD_BASE;
 

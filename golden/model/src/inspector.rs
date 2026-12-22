@@ -274,7 +274,7 @@ impl ThreadInspector {
 mod tests {
     use std::rc::Rc;
 
-use super::*;
+    use super::*;
     use crate::address_space::{AddressSpace, ROM_SIZE};
     use crate::geometry::SCRATCHPAD_BASE;
 
