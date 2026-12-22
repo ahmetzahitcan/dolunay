@@ -1,6 +1,6 @@
 # Races between warps
 
-**Status: approved 2026-12-14; amended 2026-12-16 and 2026-12-21.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-14; amended 2026-12-16, 2026-12-21 and 2026-12-22.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -333,6 +333,25 @@ its cost grows with the number of IDs, not of warps.
       signals may make them unnecessary.
 2. **Which warps provably never end** (§5.3): at least a control transfer to
    the instruction itself, such as `j .`.
+3. **Whether `illegal` is too harsh for a race** (raised by the maintainer,
+   2026-12-22). Nothing is decided, and §4 holds until it is. Three questions:
+   1. **Is a kernel with a race valid**, and a race only a warning? Its result
+      would depend on the interleaving: `../CONTRACT.md` §1 could not promise
+      one result, a mismatch between model and RTL would not prove a defect,
+      and one run would not stand for all (§5.1). Polling a flag in memory is
+      a race for the same reason; `sig` and `wait` replace it.
+   2. **Must the model stop at the first race?** It could note a race or a
+      broken split, commit the instruction, go on, and still end as `illegal`,
+      with all it found and a result of that interleaving only. But other
+      illegal acts have no effect to continue with, what follows the first
+      race may be only its consequence, and the check of §5.2 is exact only up
+      to it. As an option or as the rule, this changes §5.4 and
+      `../CONTRACT.md` §4.
+   3. **Are some races harmless?** Two warps that store the same value to one
+      word leave it the same in either order, as when marking visited nodes in
+      a graph search. An exempt `wamo.or` (§2) takes one address for the whole
+      path, so its threads cannot each mark another node. Exempting equal
+      stores would make validity depend on the values stored.
 
 There is no barrier over warps in the hardware (maintainer): warps and
 threads are too different in the RTL to share `bsync`'s mechanism, and a
