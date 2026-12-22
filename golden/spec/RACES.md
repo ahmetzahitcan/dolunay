@@ -353,6 +353,42 @@ its cost grows with the number of IDs, not of warps.
       path, so its threads cannot each mark another node. Exempting equal
       stores would make validity depend on the values stored.
 
+   **A possible solution: `--allow-races`** (maintainer, 2026-12-22; not
+   adopted). An option of the model, in the spirit of `unsafe` in Rust and C#:
+   races are allowed, and the user answers for the kernel being deterministic.
+   The model still runs it in random orders of the warps, as a sanity check.
+   It would allow work queues and ticket locks, which balance irregular work
+   between warps, and equal stores. The agent's analysis found these issues:
+   - **A sample replaces a proof.** One race-free run stands for every
+     interleaving (§5.2). With races, other orders can only find a
+     counterexample, and may miss a defect that needs a rare order.
+   - **The value of a racing load is not specified.**
+     [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §3 gives a load of another
+     warp's store a value only in a race-free kernel. A rule for the rest
+     would bind the RTL too, for example in when a store becomes visible.
+   - **"Deterministic" needs a definition.** G2 compares the whole state
+     bitwise. With a work queue, which warp takes which item varies, and so do
+     registers and memory, even when the kernel's output does not. Comparing
+     the output alone would make G2 weaker.
+   - **Other verdicts may vary with the order:** reading an unwritten word, a
+     deadlock, `timeout`.
+   - **It covers the whole kernel.** `unsafe` marks a block of the source; the
+     option would also hide every race that is not intended, and validity would
+     depend on how the kernel is run.
+   - **Broken splits** (§3.1) are a separate choice: allowing them makes the
+     numbering of the `sig`s depend on the interleaving.
+   - **The model:** not checking is a small change, but there is no command
+     line yet to give the option on. Reports after the first race would not be
+     exact as the checker stands: it forgets the accesses before a write,
+     which is sound only while no race has happened.
+
+   Alternatives, none adopted either: an option to continue past races that
+   still ends the run as `illegal` (question 2), for debugging; or races
+   declared in the kernel itself, for named instructions or ranges of memory,
+   with everything else still checked. The agent advises keeping races illegal
+   until a kernel needs one that a static division of work with `sig` and
+   `wait` serves badly, and then preferring the declaration to the option.
+
 There is no barrier over warps in the hardware (maintainer): warps and
 threads are too different in the RTL to share `bsync`'s mechanism, and a
 second mechanism beside it and the signals is not worth its cost. A kernel
