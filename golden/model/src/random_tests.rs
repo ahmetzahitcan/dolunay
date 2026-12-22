@@ -206,9 +206,9 @@ impl Builder<'_> {
         // by jumping over the others.
         let mut code = parts.pop().expect("a split has two parts");
         for (part, &limit) in parts.iter().zip(&limits).rev() {
-            let mut before = vec![addi(LIMIT, 0, limit as u32), bgeu(THREAD, LIMIT, 4 * (part.len() as u32 + 2))];
+            let mut before = vec![addi(LIMIT, 0, limit as u32), bgeu(THREAD, LIMIT, 4 * (part.len() as i32 + 2))];
             before.extend(part);
-            before.push(j(4 * (code.len() as u32 + 1)));
+            before.push(j(4 * (code.len() as i32 + 1)));
             before.extend(code);
             code = before;
         }
@@ -222,7 +222,7 @@ impl Builder<'_> {
     fn branch(&mut self, warp: usize) -> Vec<u32> {
         let access = self.access(warp);
         let at = self.offset(warp);
-        let mut code = vec![lw(SHARED, BASE, at), bne(SHARED, WARP, 4 * (access.len() as u32 + 1))];
+        let mut code = vec![lw(SHARED, BASE, at), bne(SHARED, WARP, 4 * (access.len() as i32 + 1))];
         code.extend(access);
         code
     }
@@ -279,7 +279,7 @@ impl Kernel {
             }
             code.extend(program);
             code.push(WDONE);
-            words.extend([addi(13, 0, warp as u32), bne(WARP, 13, 4 * (code.len() as u32 + 1))]);
+            words.extend([addi(13, 0, warp as u32), bne(WARP, 13, 4 * (code.len() as i32 + 1))]);
             words.extend(code);
         }
         Self { words, warps, budget }

@@ -440,7 +440,7 @@ mod tests {
         let mut starts = Vec::new();
         for (warp_id, program) in programs.iter().enumerate() {
             words.push(addi(13, 0, warp_id as u32));
-            words.push(bne(5, 13, 4 * (program.len() as u32 + 2)));
+            words.push(bne(5, 13, 4 * (program.len() as i32 + 2)));
             starts.push(4 * words.len() as u32);
             words.extend_from_slice(program);
             words.push(WDONE);
