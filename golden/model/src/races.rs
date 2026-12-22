@@ -381,65 +381,35 @@ impl RaceChecker {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
-    use crate::address_space::{AddressSpace, ROM_SIZE};
-    use crate::geometry::SCRATCHPAD_BASE;
-    use crate::control_unit::{decode, Csr, Instruction};
-    use crate::geometry::THREADS_PER_WARP;
+    use crate::geometry::{SCRATCHPAD_BASE, THREADS_PER_WARP};
     use crate::inspector::Inspector;
     use crate::machine::{Machine, Outcome};
     use crate::schedule::Schedule;
-
-    const CSRR_X5_XWARPID: u32 = 0xCC0022F3; // csrrs x5, xwarpid, x0
-    const CSRR_X6_XTHRID: u32 = 0xCC102373; // csrrs x6, xthrid, x0
-    const LUI_X10_SCRATCHPAD: u32 = SCRATCHPAD_BASE | 10 << 7 | 0x37;
-    const SLLI_X11_X6_2: u32 = 0x00231593;
-    const WDONE: u32 = 0x0000000B; // spec/ISA.md §4
+    use crate::test_code::{
+        self, add, addi, binit, bne, rom_of, sig, wait, ADD, CSRR_X5_XWARPID, CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD, OR,
+        SLLI_X11_X6_2, WDONE,
+    };
 
     // The registers the prelude sets, each thread's own.
     const WORDS: u32 = 11; // the thread's word: SCRATCHPAD_BASE + 4 * xthrid
     const BYTES: u32 = 12; // the thread's byte: SCRATCHPAD_BASE + xthrid
 
-    fn addi(rd: u32, rs1: u32, imm: u32) -> u32 {
-        imm << 20 | rs1 << 15 | rd << 7 | 0x13
-    }
-    fn add(rd: u32, rs1: u32, rs2: u32) -> u32 {
-        rs2 << 20 | rs1 << 15 | rd << 7 | 0x33
-    }
     /// Loads into x7.
     fn lw(rs1: u32, imm: u32) -> u32 {
-        imm << 20 | rs1 << 15 | 2 << 12 | 7 << 7 | 0x03
+        test_code::lw(7, rs1, imm)
     }
     /// Stores x5, the warp's ID.
     fn sw(rs1: u32, imm: u32) -> u32 {
-        (imm >> 5) << 25 | 5 << 20 | rs1 << 15 | 2 << 12 | (imm & 31) << 7 | 0x23
+        test_code::sw(5, rs1, imm)
     }
     fn sb(rs1: u32, imm: u32) -> u32 {
-        (imm >> 5) << 25 | 5 << 20 | rs1 << 15 | (imm & 31) << 7 | 0x23
+        test_code::sb(5, rs1, imm)
     }
-    /// Branches forward by `offset`, below 2 KiB.
-    fn bne(rs1: u32, rs2: u32, offset: u32) -> u32 {
-        (offset >> 5 & 63) << 25 | rs2 << 20 | rs1 << 15 | 1 << 12 | (offset >> 1 & 15) << 8 | 0x63
-    }
-    const ADD: u32 = 0b0000000; // spec/ISA.md §4
-    const OR: u32 = 0b0100000;
     /// `wamo.<op> rd, x5, (x10)`: every thread's operand is its warp's ID, on
     /// the first word of the scratchpad.
     fn wamo(funct7: u32, rd: u32) -> u32 {
-        funct7 << 25 | 5 << 20 | 10 << 15 | rd << 7 | 0x5B
-    }
-    fn binit(rs1: u32) -> u32 {
-        rs1 << 15 | 1 << 12 | 0x0B
-    }
-    /// `sig` on signal `id`, through x20.
-    fn sig(id: u32) -> [u32; 2] {
-        [addi(20, 0, id), 20 << 15 | 0x500B]
-    }
-    /// `wait` for signal `id` to reach `target`, through x20 and x21.
-    fn wait(id: u32, target: u32) -> [u32; 3] {
-        [addi(20, 0, id), addi(21, 0, target), 21 << 20 | 20 << 15 | 0x105B]
+        test_code::wamo(funct7, rd, 5, 10)
     }
 
     /// A machine whose warp w executes `programs[w]` and then `wdone`, and
@@ -460,11 +430,7 @@ mod tests {
         }
         words.push(WDONE);
 
-        let mut rom = [0; ROM_SIZE];
-        for (i, w) in words.iter().enumerate() {
-            rom[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
-        }
-        (Machine::new(AddressSpace::new(Rc::new(rom)), 200), starts)
+        (Machine::new(rom_of(&words), 200), starts)
     }
 
     /// Picks the first warp of the list that can run, and the lowest ID once
@@ -486,26 +452,6 @@ mod tests {
     fn race(warp_id: usize, pc: u32, culprit: Option<usize>, with: Earlier) -> Outcome {
         let violation = Violation { rule: Illegal::Race, culprit };
         Outcome::Illegal { warp_id, threads: ALL_THREADS, pc, violation, with: vec![with] }
-    }
-
-    #[test]
-    fn the_hand_encoded_words_are_what_they_say() {
-        use Instruction::*;
-        assert_eq!(decode(CSRR_X5_XWARPID), Some(Csrrs { rd: 5, rs1: 0, csr: Csr::XWARPID }));
-        assert_eq!(decode(CSRR_X6_XTHRID), Some(Csrrs { rd: 6, rs1: 0, csr: Csr::XTHRID }));
-        assert_eq!(decode(LUI_X10_SCRATCHPAD), Some(Lui { rd: 10, imm: SCRATCHPAD_BASE }));
-        assert_eq!(decode(SLLI_X11_X6_2), Some(Slli { rd: 11, rs1: 6, imm: 2 }));
-        assert_eq!(decode(addi(20, 0, 5)), Some(Addi { rd: 20, rs1: 0, imm: 5 }));
-        assert_eq!(decode(add(11, 11, 10)), Some(Add { rd: 11, rs1: 11, rs2: 10 }));
-        assert_eq!(decode(lw(11, 124)), Some(Lw { rd: 7, rs1: 11, imm: 124 }));
-        assert_eq!(decode(sw(11, 124)), Some(Sw { rs1: 11, rs2: 5, imm: 124 }));
-        assert_eq!(decode(sb(12, 1)), Some(Sb { rs1: 12, rs2: 5, imm: 1 }));
-        assert_eq!(decode(bne(5, 13, 44)), Some(Bne { rs1: 5, rs2: 13, imm: 44 }));
-        assert_eq!(decode(binit(10)), Some(Binit { rs1: 10, imm: 0 }));
-        assert_eq!(decode(wamo(ADD, 0)), Some(WamoAdd { rd: 0, rs1: 10, rs2: 5 }));
-        assert_eq!(decode(wamo(OR, 7)), Some(WamoOr { rd: 7, rs1: 10, rs2: 5 }));
-        assert_eq!(decode(sig(5)[1]), Some(Sig { rs1: 20 }));
-        assert_eq!(decode(wait(5, 1)[2]), Some(Wait { rs1: 20, rs2: 21 }));
     }
 
     #[test]

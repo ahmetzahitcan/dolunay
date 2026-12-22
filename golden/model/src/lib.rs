@@ -16,3 +16,6 @@ pub mod machine;
 pub mod schedule;
 pub mod signals;
 pub mod inspector;
+
+#[cfg(test)]
+mod test_code;

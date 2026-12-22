@@ -193,6 +193,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     evaluates, by `check_instruction` in `src/thread.rs`; evaluating a thread
     never returns them. When an instruction is illegal in several ways, the
     tests do not fix which one is reported.
+  - `src/test_code.rs`, for tests only: the instruction words that tests write
+    programs with.
   - `src/geometry.rs`: the one place geometry is defined (§4): threads per
     warp (32, `CONTRACT.md` §2); warps per machine, the initial PC, the
     number of signal IDs, the width of a signal's count, and the scratchpad's
