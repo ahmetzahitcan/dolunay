@@ -80,7 +80,28 @@ impl Machine {
     /// Every turn spends some warp's budget, so it ends under any schedule.
     ///
     /// Panics: if `schedule` picks a warp that cannot run.
-    pub fn run(mut self, schedule: &mut impl Schedule) -> (Outcome, Inspector) {
+    pub fn run(self, schedule: &mut impl Schedule) -> (Outcome, Inspector) {
+        self.run_turns(schedule, Self::turn)
+    }
+
+    /// Runs as [`Machine::run`] does, and shows `watch` each instruction
+    /// before its turn, with its warp's ID: the one that ends the run too,
+    /// unless evaluating it is what finds it illegal.
+    #[cfg(test)]
+    pub(crate) fn run_watched(
+        self, schedule: &mut impl Schedule, mut watch: impl FnMut(usize, &Step),
+    ) -> (Outcome, Inspector) {
+        self.run_turns(schedule, |machine, warp_id| {
+            if let Ok(step) = machine.warps[warp_id].eval(&machine.address_space, &machine.signals) {
+                watch(warp_id, &step);
+            }
+            machine.turn(warp_id)
+        })
+    }
+
+    fn run_turns(
+        mut self, schedule: &mut impl Schedule, mut turn: impl FnMut(&mut Self, usize) -> Result<(), Outcome>,
+    ) -> (Outcome, Inspector) {
         let outcome = loop {
             let runnable = self.runnable();
             if runnable.is_empty() {
@@ -88,7 +109,7 @@ impl Machine {
             }
             let warp_id = schedule.next(&runnable);
             assert!(runnable.contains(&warp_id), "the schedule picked warp {warp_id}, which cannot run");
-            if let Err(illegal) = self.turn(warp_id) {
+            if let Err(illegal) = turn(&mut self, warp_id) {
                 break illegal;
             }
         };

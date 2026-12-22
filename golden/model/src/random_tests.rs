@@ -3,15 +3,18 @@
 //! not illegal ends the same way in the same state, and one that is illegal is
 //! illegal in every interleaving, though the act found first may differ.
 //!
-//! This does not find a violation the model invents, if it invents one in
-//! every interleaving.
+//! What each run says about races and broken splits gets a second opinion,
+//! from `naive_races.rs`: a violation the model invents or misses in every
+//! interleaving changes nothing between them.
 
 use std::cell::RefCell;
+use std::ops::Range;
 
 use crate::control_unit::decode;
 use crate::geometry::{SIGNALS_PER_MACHINE, THREADS_PER_WARP, WARPS_PER_MACHINE};
 use crate::illegal::Illegal;
 use crate::machine::{Machine, Outcome};
+use crate::naive_races;
 use crate::schedule::{RoundRobin, Schedule};
 use crate::test_code::*;
 
@@ -58,6 +61,8 @@ const BASE: u32 = 10; // the scratchpad's base
 const WORDS: u32 = 11; // the thread's word of the first block
 const BYTES: u32 = 12; // the thread's byte of the first block
 const POINTER: u32 = 14; // the address of an atomic access or a barrier
+const LIMIT: u32 = 15; // the thread ID a split is made at
+const HALVES: u32 = 16; // the thread's halfword of the first block
 
 /// A block is a word per thread.
 const BLOCK: u32 = 4 * THREADS_PER_WARP as u32;
@@ -67,8 +72,13 @@ const BLOCKS: usize = 4;
 /// Where the word that every warp reduces into is, in a block of its own.
 const REDUCED: u32 = BLOCK * (BLOCKS as u32 + 1);
 const BLOCKS_WRITTEN: u32 = BLOCKS as u32 + 2;
-/// Where the barriers are, one pair per warp.
+/// Where the barriers are.
 const BARRIERS: u32 = BLOCK * BLOCKS_WRITTEN;
+/// How deep a split can be inside others, and so how many barriers a warp
+/// needs, so that no two it uses at once are the same: a split has up to four
+/// parts, and each can split again.
+const DEPTH: u32 = 2;
+const BARRIERS_PER_WARP: u32 = ((1 << (2 * DEPTH)) - 1) / 3;
 
 /// Kernels send signals 0 to `SIGNALS` - 1, and `READY` when the memory is
 /// written.
@@ -111,10 +121,25 @@ impl Builder<'_> {
     /// A random access to memory.
     fn access(&mut self, warp: usize) -> Vec<u32> {
         let at = self.offset(warp);
-        match self.random.below(10) {
+        match self.random.below(12) {
             0..=2 => vec![lw(LOADED, WORDS, at), add(MIXED, MIXED, LOADED)],
             3..=5 => vec![sw(MIXED, WORDS, at)],
-            6 => vec![sb(MIXED, BYTES, at)],
+            6 => {
+                let byte = at + self.random.below(4) as u32;
+                match self.random.below(3) {
+                    0 => vec![sb(MIXED, BYTES, byte)],
+                    1 => vec![lb(LOADED, BYTES, byte), add(MIXED, MIXED, LOADED)],
+                    _ => vec![lbu(LOADED, BYTES, byte), add(MIXED, MIXED, LOADED)],
+                }
+            }
+            10..=11 => {
+                let half = at + 2 * self.random.below(2) as u32;
+                match self.random.below(4) {
+                    0..=1 => vec![sh(MIXED, HALVES, half)],
+                    2 => vec![lh(LOADED, HALVES, half), add(MIXED, MIXED, LOADED)],
+                    _ => vec![lhu(LOADED, HALVES, half), add(MIXED, MIXED, LOADED)],
+                }
+            }
             7 => vec![lw(SHARED, BASE, at), add(MIXED, MIXED, SHARED)],
             8 => {
                 let op = self.random.pick(&ATOMICS);
@@ -150,28 +175,54 @@ impl Builder<'_> {
         wait(id as u32, target).to_vec()
     }
 
-    /// Thread 0 executes something on its own, and the path combines again.
-    fn diverge(&mut self, warp: usize) -> Vec<u32> {
+    /// The path of the threads `threads` splits into two to four parts, each
+    /// executes something on its own, and they combine again. `depth` counts
+    /// the splits around this one, and `barrier` is its own among the warp's.
+    fn diverge(&mut self, warp: usize, threads: Range<usize>, depth: u32, barrier: u32) -> Vec<u32> {
+        // The first thread of each part but the first.
+        let mut limits: Vec<usize> =
+            (0..1 + self.random.below(3)).map(|_| threads.start + 1 + self.random.below(threads.len() - 1)).collect();
+        limits.sort();
+        limits.dedup();
+        let starts = std::iter::once(threads.start).chain(limits.iter().copied());
+        let ends = limits.iter().copied().chain([threads.end]);
+
+        let mut parts = Vec::new();
+        for (i, (start, end)) in starts.zip(ends).enumerate() {
+            let mut part = self.access(warp);
+            if self.random.chance(30) {
+                part.extend(self.sig(warp));
+            }
+            if self.random.chance(20) {
+                part.push(YIELD);
+            }
+            if depth + 1 < DEPTH && end - start > 1 && self.random.chance(25) {
+                part.extend(self.diverge(warp, start..end, depth + 1, 4 * barrier + 1 + i as u32));
+            }
+            parts.push(part);
+        }
+
+        // Each part but the last is skipped by the threads after it, and ends
+        // by jumping over the others.
+        let mut code = parts.pop().expect("a split has two parts");
+        for (part, &limit) in parts.iter().zip(&limits).rev() {
+            let mut before = vec![addi(LIMIT, 0, limit as u32), bgeu(THREAD, LIMIT, 4 * (part.len() as u32 + 2))];
+            before.extend(part);
+            before.push(j(4 * (code.len() as u32 + 1)));
+            before.extend(code);
+            code = before;
+        }
+
         let owner = if self.random.chance(5) { 0 } else { warp };
-        let pair = addi(POINTER, BASE, BARRIERS + 8 * owner as u32);
-        let mut alone = self.access(warp);
-        if self.random.chance(30) {
-            alone.extend(self.sig(warp));
-        }
-        if self.random.chance(20) {
-            alone.push(YIELD);
-        }
-        let mut code = vec![pair, binit(POINTER), bne(THREAD, 0, 4 * (alone.len() as u32 + 1))];
-        code.extend(alone);
-        // An atomic access moves the pointer.
-        code.extend([pair, bsync(POINTER)]);
-        code
+        let pair = addi(POINTER, BASE, BARRIERS + 8 * (BARRIERS_PER_WARP * owner as u32 + barrier));
+        [&[pair, binit(POINTER)][..], &code, &[pair, bsync(POINTER)]].concat()
     }
 
-    /// An access that depends on what the path loaded last.
+    /// An access that depends on a word the whole path loads.
     fn branch(&mut self, warp: usize) -> Vec<u32> {
         let access = self.access(warp);
-        let mut code = vec![bne(SHARED, WARP, 4 * (access.len() as u32 + 1))];
+        let at = self.offset(warp);
+        let mut code = vec![lw(SHARED, BASE, at), bne(SHARED, WARP, 4 * (access.len() as u32 + 1))];
         code.extend(access);
         code
     }
@@ -183,7 +234,7 @@ impl Builder<'_> {
             45..=62 => self.sig(warp),
             63..=80 => self.wait(),
             81..=88 => self.branch(warp),
-            89..=96 => self.diverge(warp),
+            89..=96 => self.diverge(warp, 0..THREADS_PER_WARP, 0, 0),
             _ => vec![YIELD],
         };
         self.programs[warp].extend(code);
@@ -200,7 +251,7 @@ impl Kernel {
         let reduction = random.pick(&ATOMICS);
         let endless = random.chance(4).then(|| random.below(warps));
         // Enough for every kernel that ends, or sometimes not.
-        let budget = if random.chance(5) { 20 + random.below(60) as u64 } else { 400 };
+        let budget = if random.chance(5) { 20 + random.below(60) as u64 } else { 2000 };
 
         let mut builder =
             Builder { random, programs: vec![Vec::new(); warps], counts: [0; SIGNALS], sharing, owned_signals, reduction };
@@ -216,7 +267,7 @@ impl Kernel {
         let mut words = vec![CSRR_X5_XWARPID, addi(13, 0, warps as u32), bltu(WARP, 13, 8), WDONE];
 
         // The remaining warps.
-        words.extend([CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD, SLLI_X11_X6_2, add(WORDS, WORDS, BASE), add(BYTES, THREAD, BASE)]);
+        words.extend([CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD, SLLI_X11_X6_2, add(WORDS, WORDS, BASE), add(BYTES, THREAD, BASE), add(HALVES, BYTES, THREAD)]);
         words.extend([addi(LOADED, 0, 0), addi(SHARED, 0, 0), addi(MIXED, WARP, 1)]);
         for (warp, program) in programs.iter().enumerate() {
             let mut code = Vec::new();
@@ -335,20 +386,21 @@ impl Drop for OnPanic<'_> {
 }
 
 /// Runs the kernel of `seed` in the reference order and in others, checks that
-/// they agree, and returns how it ended in each, the reference first.
+/// they agree and that the second opinion does, and returns how it ended in
+/// each, the reference first.
 fn check(seed: u64) -> Vec<End> {
     let mut random = Random(seed);
     let kernel = Kernel::new(&mut random);
     let on_panic = OnPanic { seed, kernel: &kernel, order: RefCell::new("round robin".into()) };
 
     let machine = Machine::new(rom_of(&kernel.words), kernel.budget);
-    let (outcome, reference) = machine.clone().run(&mut RoundRobin::new());
+    let (outcome, reference) = naive_races::run(machine.clone(), &mut RoundRobin::new());
     let reference = reference.close().unwrap();
     let mut ends = vec![End::of(&outcome)];
 
     let mut compare = |order: String, schedule: &mut dyn FnMut(&[usize]) -> usize| {
         *on_panic.order.borrow_mut() = order;
-        let (other, end) = machine.clone().run(&mut Closure(schedule));
+        let (other, end) = naive_races::run(machine.clone(), &mut Closure(schedule));
         if End::of(&outcome).is_illegal() {
             assert!(End::of(&other).is_illegal(), "the reference run ends as {outcome:?}, and this one as {other:?}");
         } else {
@@ -403,22 +455,22 @@ fn check_all(first: u64, count: u64, host_threads: u64) -> ([usize; End::ALL.len
 fn the_kernels_fit_the_geometry() {
     assert!(BLOCKS >= 4, "each warp of a kernel has a block of its own");
     assert!(SIGNALS < SIGNALS_PER_MACHINE && WARPS_PER_MACHINE >= 4);
-    assert!(BARRIERS + 8 * 4 <= 2048, "every offset is an immediate");
+    assert!(BARRIERS + 8 * BARRIERS_PER_WARP * 4 <= 2048, "every offset is an immediate");
 }
 
 #[test]
 fn the_interleaving_of_a_random_kernel_changes_nothing() {
-    const KERNELS: u64 = 240;
+    const KERNELS: u64 = 1000;
     let (counts, differ) = check_all(0, KERNELS, 8);
     // Kernels that all end alike would test little. The seeds are fixed, so
     // only a change to the generator or the model moves these.
     for (end, at_least) in [
-        (End::AllWdone, 60),
-        (End::Timeout, 4),
-        (End::Race, 50),
-        (End::BrokenSplit, 3),
-        (End::Deadlock, 2),
-        (End::OtherIllegal, 5),
+        (End::AllWdone, 250),
+        (End::Timeout, 16),
+        (End::Race, 200),
+        (End::BrokenSplit, 12),
+        (End::Deadlock, 8),
+        (End::OtherIllegal, 20),
     ] {
         assert!(counts[end as usize] >= at_least, "{end:?} is too rare: {counts:?}");
     }

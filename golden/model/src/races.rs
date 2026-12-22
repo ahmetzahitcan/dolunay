@@ -401,6 +401,7 @@ mod tests {
     use crate::geometry::{SCRATCHPAD_BASE, THREADS_PER_WARP};
     use crate::inspector::Inspector;
     use crate::machine::{Machine, Outcome};
+    use crate::naive_races;
     use crate::schedule::Schedule;
     use crate::test_code::{
         self, add, addi, binit, bne, rom_of, sig, wait, ADD, CSRR_X5_XWARPID, CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD, OR,
@@ -459,8 +460,9 @@ mod tests {
         }
     }
 
+    /// Runs `machine` with a second opinion on what the checker finds.
     fn run(machine: &Machine, order: &'static [usize]) -> (Outcome, Inspector) {
-        machine.clone().run(&mut Prefer(order))
+        naive_races::run(machine.clone(), &mut Prefer(order))
     }
 
     const ALL_THREADS: u32 = u32::MAX >> (32 - THREADS_PER_WARP);

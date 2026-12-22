@@ -193,10 +193,13 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     evaluates, by `check_instruction` in `src/thread.rs`; evaluating a thread
     never returns them. When an instruction is illegal in several ways, the
     tests do not fix which one is reported.
+  - `src/naive_races.rs`, for tests only: a second opinion on races and broken
+    splits, and on how they are reported, from the whole history of a run. It
+    shares no code with `src/races.rs`; keep it so.
   - `src/random_tests.rs`, for tests only: random kernels, each run in several
     interleavings, which must agree as `spec/RACES.md` §5.2 says. A failure
-    prints the seed, the order and the kernel. It cannot find a violation the
-    model invents in every interleaving. For a long run:
+    prints the seed, the order and the kernel. `src/naive_races.rs` checks
+    every run. For a long run:
     `RANDOM_SEED=0 RANDOM_COUNT=40000 cargo test --release --lib -- --ignored --nocapture random_kernels`.
   - `src/test_code.rs`, for tests only: the instruction words that tests write
     programs with.

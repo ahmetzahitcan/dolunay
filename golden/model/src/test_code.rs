@@ -32,14 +32,35 @@ pub fn addi(rd: u32, rs1: u32, imm: u32) -> u32 {
 pub fn add(rd: u32, rs1: u32, rs2: u32) -> u32 {
     rs2 << 20 | rs1 << 15 | rd << 7 | 0x33
 }
-pub fn lw(rd: u32, rs1: u32, imm: u32) -> u32 {
-    imm << 20 | rs1 << 15 | 2 << 12 | rd << 7 | 0x03
+fn load(funct3: u32, rd: u32, rs1: u32, imm: u32) -> u32 {
+    imm << 20 | rs1 << 15 | funct3 << 12 | rd << 7 | 0x03
 }
-pub fn sw(rs2: u32, rs1: u32, imm: u32) -> u32 {
-    (imm >> 5) << 25 | rs2 << 20 | rs1 << 15 | 2 << 12 | (imm & 31) << 7 | 0x23
+pub fn lb(rd: u32, rs1: u32, imm: u32) -> u32 {
+    load(0, rd, rs1, imm)
+}
+pub fn lh(rd: u32, rs1: u32, imm: u32) -> u32 {
+    load(1, rd, rs1, imm)
+}
+pub fn lw(rd: u32, rs1: u32, imm: u32) -> u32 {
+    load(2, rd, rs1, imm)
+}
+pub fn lbu(rd: u32, rs1: u32, imm: u32) -> u32 {
+    load(4, rd, rs1, imm)
+}
+pub fn lhu(rd: u32, rs1: u32, imm: u32) -> u32 {
+    load(5, rd, rs1, imm)
+}
+fn store(funct3: u32, rs2: u32, rs1: u32, imm: u32) -> u32 {
+    (imm >> 5) << 25 | rs2 << 20 | rs1 << 15 | funct3 << 12 | (imm & 31) << 7 | 0x23
 }
 pub fn sb(rs2: u32, rs1: u32, imm: u32) -> u32 {
-    (imm >> 5) << 25 | rs2 << 20 | rs1 << 15 | (imm & 31) << 7 | 0x23
+    store(0, rs2, rs1, imm)
+}
+pub fn sh(rs2: u32, rs1: u32, imm: u32) -> u32 {
+    store(1, rs2, rs1, imm)
+}
+pub fn sw(rs2: u32, rs1: u32, imm: u32) -> u32 {
+    store(2, rs2, rs1, imm)
 }
 /// The offset is forward.
 fn branch(funct3: u32, rs1: u32, rs2: u32, offset: u32) -> u32 {
@@ -50,6 +71,13 @@ pub fn bne(rs1: u32, rs2: u32, offset: u32) -> u32 {
 }
 pub fn bltu(rs1: u32, rs2: u32, offset: u32) -> u32 {
     branch(6, rs1, rs2, offset)
+}
+pub fn bgeu(rs1: u32, rs2: u32, offset: u32) -> u32 {
+    branch(7, rs1, rs2, offset)
+}
+/// `jal x0, offset`, forward.
+pub fn j(offset: u32) -> u32 {
+    (offset >> 1 & 0x3FF) << 21 | 0x6F
 }
 /// `wamo.<op> rd, rs2, (rs1)`.
 pub fn wamo(funct7: u32, rd: u32, rs2: u32, rs1: u32) -> u32 {
@@ -92,10 +120,17 @@ fn the_words_are_what_they_say() {
     assert_eq!(decode(addi(20, 0, 5)), Some(Addi { rd: 20, rs1: 0, imm: 5 }));
     assert_eq!(decode(add(11, 11, 10)), Some(Add { rd: 11, rs1: 11, rs2: 10 }));
     assert_eq!(decode(lw(7, 11, 124)), Some(Lw { rd: 7, rs1: 11, imm: 124 }));
+    assert_eq!(decode(lb(7, 12, 3)), Some(Lb { rd: 7, rs1: 12, imm: 3 }));
+    assert_eq!(decode(lbu(7, 12, 3)), Some(Lbu { rd: 7, rs1: 12, imm: 3 }));
+    assert_eq!(decode(lh(7, 12, 2)), Some(Lh { rd: 7, rs1: 12, imm: 2 }));
+    assert_eq!(decode(lhu(7, 12, 2)), Some(Lhu { rd: 7, rs1: 12, imm: 2 }));
+    assert_eq!(decode(sh(5, 12, 1038)), Some(Sh { rs1: 12, rs2: 5, imm: 1038 }));
     assert_eq!(decode(sw(5, 11, 1036)), Some(Sw { rs1: 11, rs2: 5, imm: 1036 }));
     assert_eq!(decode(sb(5, 12, 1)), Some(Sb { rs1: 12, rs2: 5, imm: 1 }));
     assert_eq!(decode(bne(5, 13, 1068)), Some(Bne { rs1: 5, rs2: 13, imm: 1068 }));
     assert_eq!(decode(bltu(5, 13, 8)), Some(Bltu { rs1: 5, rs2: 13, imm: 8 }));
+    assert_eq!(decode(bgeu(6, 15, 1068)), Some(Bgeu { rs1: 6, rs2: 15, imm: 1068 }));
+    assert_eq!(decode(j(1068)), Some(Jal { rd: 0, imm: 1068 }));
     assert_eq!(decode(binit(10)), Some(Binit { rs1: 10, imm: 0 }));
     assert_eq!(decode(bsync(10)), Some(Bsync { rs1: 10, imm: 0 }));
     let (rd, rs1, rs2) = (7, 10, 5);
