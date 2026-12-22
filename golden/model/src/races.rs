@@ -90,6 +90,10 @@ struct Past {
 /// access need not come after the others of its operation, so it replaces
 /// nothing but its own warp's earlier one of the same operation.
 ///
+/// There is always a write: reading a word that nothing has written is
+/// illegal (spec/MEMORY.md §2, "Initial contents"), and so never gets here. A
+/// memory that starts with contents would change that.
+///
 /// Not done, to return to if the checker's memory becomes a problem: `reads`
 /// keeps a read of every warp since the last write, so a table that every warp
 /// reads costs up to one entry per warp for each of its words. A new read could
@@ -97,10 +101,10 @@ struct Past {
 /// (spec/RACES.md §5.2): whatever races with one of those races with the new
 /// read too. Only unordered reads would then pile up. A `with` line would
 /// still name the same access, since the new read is the later one.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Word {
     /// The last write, with its warp.
-    last_write: Option<(usize, Past)>,
+    last_write: (usize, Past),
     /// Since that write, by warp: the latest read of each.
     reads: BTreeMap<usize, Past>,
     /// Since that write, by warp: its latest exempt atomic access of each
@@ -161,9 +165,11 @@ pub struct RaceChecker {
     signals: [Signal; SIGNALS_PER_MACHINE],
     /// The `wait` each warp waits in, until the `sig` that ends it.
     waits: [Option<SignalTarget>; WARPS_PER_MACHINE],
-    /// One per word of the scratchpad, by [`word_index`]. A slice, not an
-    /// array: cloning a boxed array may build it on the stack first.
-    words: Box<[Word]>,
+    /// One per word of the scratchpad, by [`word_index`], `None` until
+    /// something writes it. Boxed, so that a machine whose kernel uses little
+    /// memory is cheap to make and to clone. A slice, not an array: cloning a
+    /// boxed array may build it on the stack first.
+    words: Box<[Option<Box<Word>>]>,
     /// How many turns have been recorded.
     turns: u64,
 }
@@ -195,6 +201,13 @@ fn word_index(address: u32) -> usize {
     (address - SCRATCHPAD_BASE) as usize / 4
 }
 
+/// The record of a word that an accepted instruction reads.
+///
+/// Panics: if nothing has written it.
+fn written(word: &mut Option<Box<Word>>) -> &mut Word {
+    word.as_deref_mut().expect("a word is read only after it is written")
+}
+
 impl RaceChecker {
     pub fn new() -> Self {
         // Each warp starts at a time no other warp has seen.
@@ -207,7 +220,7 @@ impl RaceChecker {
             clocks,
             signals: std::array::from_fn(|_| Signal::default()),
             waits: [None; WARPS_PER_MACHINE],
-            words: vec![Word::default(); SCRATCHPAD_SIZE / 4].into_boxed_slice(),
+            words: vec![None; SCRATCHPAD_SIZE / 4].into_boxed_slice(),
             turns: 0,
         }
     }
@@ -277,14 +290,14 @@ impl RaceChecker {
     /// The latest access to `word` in the run that races with one in `role` by
     /// warp `warp_id`, and its warp.
     fn latest_racing(&self, warp_id: usize, word: u32, role: Role) -> Option<(usize, Past)> {
-        let Word { last_write, reads, exempt } = &self.words[word_index(word)];
+        let Word { last_write: (writer, write), reads, exempt } = self.words[word_index(word)].as_deref()?;
         let clock = &self.clocks[warp_id];
-        let writes = last_write.iter().map(|&(warp, past)| (warp, Role::ReadWrite{ exempt: None }, past));
+        let write = (*writer, Role::ReadWrite { exempt: None }, *write);
         let reads = reads.iter().map(|(&warp, &past)| (warp, Role::ReadOnly, past));
         let exempt = exempt
             .iter()
             .flat_map(|(&warp, of_warp)| of_warp.iter().map(move |&(op, past)| (warp, Role::ReadWrite { exempt: Some(op) }, past)));
-        writes
+        std::iter::once(write)
             .chain(reads)
             .chain(exempt)
             // A warp has seen all of its own times, so it never races with
@@ -326,17 +339,20 @@ impl RaceChecker {
         // The reads first: a `bsync` reads the word it writes, and recording a
         // write forgets the reads before it.
         for (address, threads) in reads {
-            self.words[word_index(address)].reads.insert(warp_id, past(threads));
+            written(&mut self.words[word_index(address)]).reads.insert(warp_id, past(threads));
         }
         for (address, (exempt, threads)) in writes {
             let word = &mut self.words[word_index(address)];
             match exempt {
                 Some(op) => {
-                    let of_warp = word.exempt.entry(warp_id).or_default();
+                    let of_warp = written(word).exempt.entry(warp_id).or_default();
                     of_warp.retain(|&(other, _)| other != op);
                     of_warp.push((op, past(threads)));
                 }
-                None => *word = Word { last_write: Some((warp_id, past(threads))), ..Word::default() },
+                None => {
+                    let last_write = (warp_id, past(threads));
+                    *word = Some(Box::new(Word { last_write, reads: BTreeMap::new(), exempt: BTreeMap::new() }));
+                }
             }
         }
         self.turns += 1;
