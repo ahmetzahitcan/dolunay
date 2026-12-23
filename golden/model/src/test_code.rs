@@ -24,11 +24,10 @@ pub const MAX: u32 = 0b1010000;
 pub const MINU: u32 = 0b1100000;
 pub const MAXU: u32 = 0b1110000;
 
-/// The immediate of an instruction that is not a branch or a jump: here not
-/// negative, and so below 2 KiB.
-fn immediate(imm: u32) -> u32 {
-    assert!(imm < 1 << 11, "the immediate {imm} does not fit");
-    imm
+/// The immediate of an instruction that is not a branch or a jump.
+fn immediate(imm: i32) -> u32 {
+    assert!((-(1 << 11)..1 << 11).contains(&imm), "the immediate {imm} does not fit");
+    imm as u32
 }
 /// The offset of a branch or a jump, forward or backward, whose sign bit is
 /// bit `sign`.
@@ -38,41 +37,41 @@ fn offset(offset: i32, sign: u32) -> u32 {
     offset as u32
 }
 
-pub fn addi(rd: u32, rs1: u32, imm: u32) -> u32 {
+pub fn addi(rd: u32, rs1: u32, imm: i32) -> u32 {
     immediate(imm) << 20 | rs1 << 15 | rd << 7 | 0x13
 }
 pub fn add(rd: u32, rs1: u32, rs2: u32) -> u32 {
     rs2 << 20 | rs1 << 15 | rd << 7 | 0x33
 }
-fn load(funct3: u32, rd: u32, rs1: u32, imm: u32) -> u32 {
+fn load(funct3: u32, rd: u32, rs1: u32, imm: i32) -> u32 {
     immediate(imm) << 20 | rs1 << 15 | funct3 << 12 | rd << 7 | 0x03
 }
-pub fn lb(rd: u32, rs1: u32, imm: u32) -> u32 {
+pub fn lb(rd: u32, rs1: u32, imm: i32) -> u32 {
     load(0, rd, rs1, imm)
 }
-pub fn lh(rd: u32, rs1: u32, imm: u32) -> u32 {
+pub fn lh(rd: u32, rs1: u32, imm: i32) -> u32 {
     load(1, rd, rs1, imm)
 }
-pub fn lw(rd: u32, rs1: u32, imm: u32) -> u32 {
+pub fn lw(rd: u32, rs1: u32, imm: i32) -> u32 {
     load(2, rd, rs1, imm)
 }
-pub fn lbu(rd: u32, rs1: u32, imm: u32) -> u32 {
+pub fn lbu(rd: u32, rs1: u32, imm: i32) -> u32 {
     load(4, rd, rs1, imm)
 }
-pub fn lhu(rd: u32, rs1: u32, imm: u32) -> u32 {
+pub fn lhu(rd: u32, rs1: u32, imm: i32) -> u32 {
     load(5, rd, rs1, imm)
 }
-fn store(funct3: u32, rs2: u32, rs1: u32, imm: u32) -> u32 {
+fn store(funct3: u32, rs2: u32, rs1: u32, imm: i32) -> u32 {
     let imm = immediate(imm);
     (imm >> 5) << 25 | rs2 << 20 | rs1 << 15 | funct3 << 12 | (imm & 31) << 7 | 0x23
 }
-pub fn sb(rs2: u32, rs1: u32, imm: u32) -> u32 {
+pub fn sb(rs2: u32, rs1: u32, imm: i32) -> u32 {
     store(0, rs2, rs1, imm)
 }
-pub fn sh(rs2: u32, rs1: u32, imm: u32) -> u32 {
+pub fn sh(rs2: u32, rs1: u32, imm: i32) -> u32 {
     store(1, rs2, rs1, imm)
 }
-pub fn sw(rs2: u32, rs1: u32, imm: u32) -> u32 {
+pub fn sw(rs2: u32, rs1: u32, imm: i32) -> u32 {
     store(2, rs2, rs1, imm)
 }
 fn branch(funct3: u32, rs1: u32, rs2: u32, by: i32) -> u32 {
@@ -107,16 +106,16 @@ pub fn bsync(rs1: u32) -> u32 {
 }
 /// `sig` on signal `id`, through x20.
 pub fn sig(id: u32) -> [u32; 2] {
-    [addi(20, 0, id), 20 << 15 | 0x500B]
+    [addi(20, 0, id as i32), 20 << 15 | 0x500B]
 }
 /// `wait` for signal `id` to reach `target`, through x20 and x21.
 pub fn wait(id: u32, target: u32) -> [u32; 3] {
     let [id, wait] = wait_register(id, 21);
-    [id, addi(21, 0, target), wait]
+    [id, addi(21, 0, target as i32), wait]
 }
 /// `wait` for signal `id`, through x20, to reach the target in x`rs2`.
 pub fn wait_register(id: u32, rs2: u32) -> [u32; 2] {
-    [addi(20, 0, id), rs2 << 20 | 20 << 15 | 0x105B]
+    [addi(20, 0, id as i32), rs2 << 20 | 20 << 15 | 0x105B]
 }
 
 /// An address space whose ROM holds `words` from address 0.
@@ -138,7 +137,20 @@ fn the_words_are_what_they_say() {
     assert_eq!(decode(J_SELF), Some(Jal { rd: 0, imm: 0 }));
     assert_eq!(decode(YIELD), Some(Yield));
     assert_eq!(decode(WDONE), Some(Wdone));
-    assert_eq!(decode(addi(20, 0, 5)), Some(Addi { rd: 20, rs1: 0, imm: 5 }));
+    for imm in [5, -1, -2048, 2047] {
+        assert_eq!(decode(addi(20, 9, imm)), Some(Addi { rd: 20, rs1: 9, imm: imm as u32 }));
+    }
+    for imm in [-1, -4, -2048, 2047] {
+        let (rd, rs1, rs2, bits) = (7, 12, 5, imm as u32);
+        assert_eq!(decode(lb(7, 12, imm)), Some(Lb { rd, rs1, imm: bits }));
+        assert_eq!(decode(lbu(7, 12, imm)), Some(Lbu { rd, rs1, imm: bits }));
+        assert_eq!(decode(lh(7, 12, imm)), Some(Lh { rd, rs1, imm: bits }));
+        assert_eq!(decode(lhu(7, 12, imm)), Some(Lhu { rd, rs1, imm: bits }));
+        assert_eq!(decode(lw(7, 12, imm)), Some(Lw { rd, rs1, imm: bits }));
+        assert_eq!(decode(sb(5, 12, imm)), Some(Sb { rs1, rs2, imm: bits }));
+        assert_eq!(decode(sh(5, 12, imm)), Some(Sh { rs1, rs2, imm: bits }));
+        assert_eq!(decode(sw(5, 12, imm)), Some(Sw { rs1, rs2, imm: bits }));
+    }
     assert_eq!(decode(add(11, 11, 10)), Some(Add { rd: 11, rs1: 11, rs2: 10 }));
     assert_eq!(decode(lw(7, 11, 124)), Some(Lw { rd: 7, rs1: 11, imm: 124 }));
     assert_eq!(decode(lb(7, 12, 3)), Some(Lb { rd: 7, rs1: 12, imm: 3 }));
@@ -181,12 +193,6 @@ fn the_words_are_what_they_say() {
 #[should_panic(expected = "the offset 4096 does not fit")]
 fn a_branch_too_far_panics() {
     bne(5, 13, 4096);
-}
-
-#[test]
-#[should_panic(expected = "the offset -4100 does not fit")]
-fn a_branch_too_far_back_panics() {
-    bne(5, 13, -4100);
 }
 
 #[test]

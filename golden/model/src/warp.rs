@@ -1527,6 +1527,51 @@ mod tests {
     }
 
     #[test]
+    fn loads_and_stores_take_negative_offsets() {
+        use crate::test_code::{lb, lbu, lh, lhu, lw, sb, sh, sw};
+        // x5 is 2 KiB past the thread's word, and x8 is at it.
+        let mut addrs = rom_of(&[
+            sw(6, 5, -2048),
+            lw(7, 8, 0),
+            lw(9, 5, -2048),
+            lh(10, 5, -2046),
+            lhu(11, 5, -2046),
+            lb(12, 5, -2045),
+            lbu(13, 5, -2045),
+            sh(6, 5, -2046),
+            lw(14, 8, 0),
+            sb(6, 5, -2047),
+            lw(15, 8, 0),
+        ]);
+        let mut warp = Warp::new(0);
+        for t in warp.threads_mut() {
+            let tid = t.thread_id as u32;
+            t.xregs.write(5, SCRATCHPAD_BASE + 4 * tid + 2048);
+            t.xregs.write(6, 0x807F_FE00 | tid);
+            t.xregs.write(8, SCRATCHPAD_BASE + 4 * tid);
+        }
+        for _ in 0..11 {
+            warp.step(&mut addrs, &mut Signals::new()).unwrap();
+        }
+
+        for tid in 0..THREADS_PER_WARP {
+            let id = tid as u32;
+            for (register, expected) in [
+                (7, 0x807F_FE00 | id),
+                (9, 0x807F_FE00 | id),
+                (10, 0xFFFF_807F),
+                (11, 0x0000_807F),
+                (12, 0xFFFF_FF80),
+                (13, 0x0000_0080),
+                (14, 0xFE00_FE00 | id << 16 | id),
+                (15, 0xFE00_0000 | id << 16 | id << 8 | id),
+            ] {
+                assert_eq!(warp.thread(tid).xregs.read(register), Some(expected), "x{register} of thread {tid}");
+            }
+        }
+    }
+
+    #[test]
     fn a_misaligned_lh_changes_nothing() {
         assert_illegal_and_unchanged(LH_X6_0_X5, |_| DATA + 1, Illegal::UnalignedAccess.with_culprit(0));
         assert_illegal_and_unchanged(LHU_X6_0_X5, |_| DATA + 3, Illegal::UnalignedAccess.with_culprit(0));

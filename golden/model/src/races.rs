@@ -413,14 +413,14 @@ mod tests {
     const BYTES: u32 = 12; // the thread's byte: SCRATCHPAD_BASE + xthrid
 
     /// Loads into x7.
-    fn lw(rs1: u32, imm: u32) -> u32 {
+    fn lw(rs1: u32, imm: i32) -> u32 {
         test_code::lw(7, rs1, imm)
     }
     /// Stores x5, the warp's ID.
-    fn sw(rs1: u32, imm: u32) -> u32 {
+    fn sw(rs1: u32, imm: i32) -> u32 {
         test_code::sw(5, rs1, imm)
     }
-    fn sb(rs1: u32, imm: u32) -> u32 {
+    fn sb(rs1: u32, imm: i32) -> u32 {
         test_code::sb(5, rs1, imm)
     }
     /// `wamo.<op> rd, x5, (x10)`: every thread's operand is its warp's ID, on
@@ -439,7 +439,7 @@ mod tests {
         ];
         let mut starts = Vec::new();
         for (warp_id, program) in programs.iter().enumerate() {
-            words.push(addi(13, 0, warp_id as u32));
+            words.push(addi(13, 0, warp_id as i32));
             words.push(bne(5, 13, 4 * (program.len() as i32 + 2)));
             starts.push(4 * words.len() as u32);
             words.extend_from_slice(program);
@@ -542,7 +542,7 @@ mod tests {
         // Warp 0 writes from the word of warp 1's last thread on.
         let last = THREADS_PER_WARP - 1;
         let offset = 4 * last as u32;
-        let (machine, pcs) = machine_of(&[&[sw(WORDS, offset)], &[sw(WORDS, 0)]]);
+        let (machine, pcs) = machine_of(&[&[sw(WORDS, offset as i32)], &[sw(WORDS, 0)]]);
         let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], on: Shared::Word(SCRATCHPAD_BASE + offset) };
         assert_eq!(run(&machine, &[0, 1]).0, race(1, pcs[1], Some(last), with));
     }

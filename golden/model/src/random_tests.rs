@@ -111,11 +111,11 @@ struct Builder<'r> {
 }
 
 impl Builder<'_> {
-    fn offset(&mut self, warp: usize) -> u32 {
+    fn offset(&mut self, warp: usize) -> i32 {
         let block = if self.random.chance(self.sharing) { self.random.below(BLOCKS) } else { warp };
         // Sometimes a few words on, so that not the same threads meet.
         let shift = if self.random.chance(20) { self.random.below(4) } else { 0 };
-        BLOCK * block as u32 + 4 * shift as u32
+        BLOCK as i32 * block as i32 + 4 * shift as i32
     }
 
     /// A random access to memory.
@@ -125,7 +125,7 @@ impl Builder<'_> {
             0..=2 => vec![lw(LOADED, WORDS, at), add(MIXED, MIXED, LOADED)],
             3..=5 => vec![sw(MIXED, WORDS, at)],
             6 => {
-                let byte = at + self.random.below(4) as u32;
+                let byte = at + self.random.below(4) as i32;
                 match self.random.below(3) {
                     0 => vec![sb(MIXED, BYTES, byte)],
                     1 => vec![lb(LOADED, BYTES, byte), add(MIXED, MIXED, LOADED)],
@@ -133,7 +133,7 @@ impl Builder<'_> {
                 }
             }
             10..=11 => {
-                let half = at + 2 * self.random.below(2) as u32;
+                let half = at + 2 * self.random.below(2) as i32;
                 match self.random.below(4) {
                     0..=1 => vec![sh(MIXED, HALVES, half)],
                     2 => vec![lh(LOADED, HALVES, half), add(MIXED, MIXED, LOADED)],
@@ -148,7 +148,7 @@ impl Builder<'_> {
             }
             _ => {
                 let op = if self.random.chance(90) { self.reduction } else { self.random.pick(&ATOMICS) };
-                vec![addi(POINTER, BASE, REDUCED), wamo(op, 0, MIXED, POINTER)]
+                vec![addi(POINTER, BASE, REDUCED as i32), wamo(op, 0, MIXED, POINTER)]
             }
         }
     }
@@ -206,7 +206,7 @@ impl Builder<'_> {
         // by jumping over the others.
         let mut code = parts.pop().expect("a split has two parts");
         for (part, &limit) in parts.iter().zip(&limits).rev() {
-            let mut before = vec![addi(LIMIT, 0, limit as u32), bgeu(THREAD, LIMIT, 4 * (part.len() as i32 + 2))];
+            let mut before = vec![addi(LIMIT, 0, limit as i32), bgeu(THREAD, LIMIT, 4 * (part.len() as i32 + 2))];
             before.extend(part);
             before.push(j(4 * (code.len() as i32 + 1)));
             before.extend(code);
@@ -214,7 +214,8 @@ impl Builder<'_> {
         }
 
         let owner = if self.random.chance(5) { 0 } else { warp };
-        let pair = addi(POINTER, BASE, BARRIERS + 8 * (BARRIERS_PER_WARP * owner as u32 + barrier));
+        let pair = BARRIERS + 8 * (BARRIERS_PER_WARP * owner as u32 + barrier);
+        let pair = addi(POINTER, BASE, pair as i32);
         [&[pair, binit(POINTER)][..], &code, &[pair, bsync(POINTER)]].concat()
     }
 
@@ -264,7 +265,7 @@ impl Kernel {
         }
 
         // The unused warps finish at once.
-        let mut words = vec![CSRR_X5_XWARPID, addi(13, 0, warps as u32), bltu(WARP, 13, 8), WDONE];
+        let mut words = vec![CSRR_X5_XWARPID, addi(13, 0, warps as i32), bltu(WARP, 13, 8), WDONE];
 
         // The remaining warps.
         words.extend([CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD, SLLI_X11_X6_2, add(WORDS, WORDS, BASE), add(BYTES, THREAD, BASE), add(HALVES, BYTES, THREAD)]);
@@ -272,14 +273,14 @@ impl Kernel {
         for (warp, program) in programs.iter().enumerate() {
             let mut code = Vec::new();
             if writes_memory && warp == 0 {
-                code.extend((0..BLOCKS_WRITTEN).map(|block| sw(THREAD, WORDS, BLOCK * block)));
+                code.extend((0..BLOCKS_WRITTEN).map(|block| sw(THREAD, WORDS, (BLOCK * block) as i32)));
                 code.extend(sig(READY));
             } else if writes_memory {
                 code.extend(wait(READY, 1));
             }
             code.extend(program);
             code.push(WDONE);
-            words.extend([addi(13, 0, warp as u32), bne(WARP, 13, 4 * (code.len() as i32 + 1))]);
+            words.extend([addi(13, 0, warp as i32), bne(WARP, 13, 4 * (code.len() as i32 + 1))]);
             words.extend(code);
         }
         Self { words, warps, budget }
