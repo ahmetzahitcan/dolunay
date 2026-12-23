@@ -1,7 +1,7 @@
 # Handoff: testing the race checker
 
 **Status: informative. Written 2026-12-21 at the maintainer's request, and
-updated 2026-12-22;
+updated 2026-12-22 and 2026-12-23;
 delete it once its content has been acted on or moved into its owning file
 ([`AGENTS.md`](AGENTS.md) §0).**
 
@@ -14,16 +14,11 @@ delete it once its content has been acted on or moved into its owning file
   which rule is reported is unspecified when an instruction breaks several.
 - **Random kernels** (`model/src/random_tests.rs`) test the race checker: each
   runs in nine interleavings, which must agree, and a second, naive checker
-  (`model/src/naive_races.rs`) checks every verdict and report. On 2026-12-22,
-  25,000 kernels found no defect.
+  (`model/src/naive_races.rs`) checks every verdict and report. On 2026-12-23,
+  25,000 kernels, about 40% of them with loops, found no defect.
 - `spec/MEMORY.md` is still a **draft**.
 
 ## Waiting for the maintainer
-
-**Review of step 1 of the random kernels, part 3** (below): the commit "golden:
-the tests' encoders branch backward and check their range". The maintainer had
-it committed and pushed on 2026-12-22 **without having reviewed it yet**. Ask
-whether the review is done before building step 2 on it.
 
 **Is `illegal` too harsh for a race?** The maintainer is thinking it through;
 [`spec/RACES.md`](spec/RACES.md) §6, item 3, has the question and the
@@ -56,27 +51,20 @@ not proved.
 
    | Step | What | State |
    |---|---|---|
-   | 1 | encoders in `model/src/test_code.rs`: backward branches, `wait_register`, offsets and immediates checked | done, **not reviewed** |
-   | 2 | legal loops | next |
-   | 3 | loops broken in one round, and the acceptance test below | |
+   | 1 | encoders in `model/src/test_code.rs`: backward branches, `wait_register`, offsets and immediates checked | done, reviewed |
+   | 2 | legal loops (`Builder::go_round`) | done |
+   | 3 | loops broken in one round, and the acceptance test below | next |
    | 4 | shrinking a failing kernel, by removing pieces and rounds | only once a kernel fails |
 
-   - **The loops:** a producer with 1–3 consumers (`spec/RACES.md` §3.1), and
-     a barrier over 2–4 warps (§6) with one more barrier before the next
-     round's writes, for 2–6 rounds. The number of rounds is loaded from memory
-     that warp 0 wrote. All the warps of a loop enter it at one moment of the
-     generator's imagined interleaving, on signals and memory nothing else
-     uses. Some loops access no memory: a race would often end the run before
-     a broken split is reached.
-   - **Step 2 also checks** that a kernel made only of unbroken loops, with
-     enough budget, ends as `all-wdone`.
    - **Step 3:** about a third of the loops are broken in one random round: a
      `wait` or `sig` skipped, or a target one too low. That can be harmless, so
      the test must not assume it is illegal; `naive_races.rs` decides.
    - **No polling:** a run ends at its first race, so it would add little, and
      it depends on `RACES.md` §6, item 3.
-   - Steps 2 and 3 change the kernel of every seed, so the least counts of each
+   - Step 3 changes the kernel of every seed, so the least counts of each
      ending in the regular test may have to change: show the maintainer.
+   - A kernel made only of loops is guaranteed to end as `all-wdone`
+     (`Kernel::guaranteed_end`). One with a broken loop must not be.
 
    Why: several splits on one signal are rare today. A checker that compares a
    `sig` with the smallest split instead of the largest (`next_back` to `next`

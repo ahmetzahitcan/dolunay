@@ -63,6 +63,8 @@ const BYTES: u32 = 12; // the thread's byte of the first block
 const POINTER: u32 = 14; // the address of an atomic access or a barrier
 const LIMIT: u32 = 15; // the thread ID a split is made at
 const HALVES: u32 = 16; // the thread's halfword of the first block
+const ROUNDS: u32 = 17; // how many rounds of a loop are left
+const TARGET: u32 = 18; // the target of a loop's next `wait`
 
 /// A block is a word per thread.
 const BLOCK: u32 = 4 * THREADS_PER_WARP as u32;
@@ -71,7 +73,14 @@ const BLOCK: u32 = 4 * THREADS_PER_WARP as u32;
 const BLOCKS: usize = 4;
 /// Where the word that every warp reduces into is, in a block of its own.
 const REDUCED: u32 = BLOCK * (BLOCKS as u32 + 1);
-const BLOCKS_WRITTEN: u32 = BLOCKS as u32 + 2;
+/// The block the number of rounds of each loop is loaded from: only warp 0
+/// writes it, before the others start, and its word n holds n.
+const COUNTS: u32 = BLOCK * (BLOCKS as u32 + 2);
+/// The blocks of the loops, one each.
+const LOOP_BLOCKS: u32 = BLOCK * (BLOCKS as u32 + 3);
+/// The most loops a kernel has.
+const LOOPS: usize = 2;
+const BLOCKS_WRITTEN: u32 = (BLOCKS + 3 + LOOPS) as u32;
 /// Where the barriers are.
 const BARRIERS: u32 = BLOCK * BLOCKS_WRITTEN;
 /// How deep a split can be inside others, and so how many barriers a warp
@@ -84,6 +93,9 @@ const BARRIERS_PER_WARP: u32 = ((1 << (2 * DEPTH)) - 1) / 3;
 /// written.
 const SIGNALS: usize = 3;
 const READY: u32 = SIGNALS as u32;
+/// The signals of the loops, two each.
+const LOOP_SIGNALS: u32 = READY + 1;
+const MOST_ROUNDS: usize = 6;
 
 const ATOMICS: [u32; 8] = [ADD, XOR, OR, AND, MIN, MAX, MINU, MAXU];
 
@@ -92,6 +104,8 @@ struct Kernel {
     /// The warps that do more than execute `wdone`: 0 to this minus one.
     warps: usize,
     budget: u64,
+    /// How its reference run must end, if the generator knows.
+    guaranteed_end: Option<End>,
 }
 
 /// Builds a kernel along one imagined interleaving: each piece of code goes to
@@ -240,24 +254,93 @@ impl Builder<'_> {
         };
         self.programs[warp].extend(code);
     }
+
+    /// The kernel's loop number `n`: some warps go round together, so that each
+    /// of its signals is split once or twice a round. They all enter it at this
+    /// moment of the imagined interleaving, and nothing else uses its signals
+    /// and its block, so it is legal and cannot deadlock.
+    fn go_round(&mut self, n: usize) {
+        let mut warps: Vec<usize> = (0..self.programs.len()).collect();
+        self.random.shuffle(&mut warps);
+        warps.truncate(2 + self.random.below(warps.len() - 1));
+        let rounds = 2 + self.random.below(MOST_ROUNDS - 1) as i32;
+        let is_pipeline = self.random.chance(50);
+        // Without accesses, nothing but the splits can be wrong.
+        let has_accesses = self.random.chance(50);
+
+        let block = (LOOP_BLOCKS + BLOCK * n as u32) as i32;
+        let signal = LOOP_SIGNALS + 2 * n as u32;
+        let others = warps.len() as i32 - 1;
+
+        for (place, &warp) in warps.iter().enumerate() {
+            // What is written differs between rounds, so that a read of the
+            // wrong round shows.
+            let next = add(MIXED, MIXED, ROUNDS);
+            let mix = add(MIXED, MIXED, LOADED);
+            let body = if is_pipeline {
+                // spec/RACES.md §3.1: the first warp produces.
+                let (full, empty) = (signal, signal + 1);
+                if place == 0 {
+                    let write = if has_accesses { vec![next, sw(MIXED, WORDS, block)] } else { vec![] };
+                    [&write[..], &sig(full), &[addi(TARGET, TARGET, others)], &wait_register(empty, TARGET)].concat()
+                } else {
+                    let read = if has_accesses { vec![lw(LOADED, WORDS, block), mix] } else { vec![] };
+                    [&[addi(TARGET, TARGET, 1)], &wait_register(full, TARGET)[..], &read, &sig(empty)].concat()
+                }
+            } else {
+                // spec/RACES.md §6: a barrier between the writes and the reads
+                // of a round, and one before the writes of the next. Each warp
+                // writes a byte per thread, in words of its own.
+                let bytes = |place: usize| block + (THREADS_PER_WARP * place) as i32;
+                let other = (place + 1 + self.random.below(warps.len() - 1)) % warps.len();
+                let write = if has_accesses { vec![next, sb(MIXED, BYTES, bytes(place))] } else { vec![] };
+                let read = if has_accesses { vec![lb(LOADED, BYTES, bytes(other)), mix] } else { vec![] };
+                let barrier = [&sig(signal)[..], &[addi(TARGET, TARGET, others + 1)], &wait_register(signal, TARGET)].concat();
+                [write, barrier.clone(), read, barrier].concat()
+            };
+            let back = -4 * (body.len() as i32 + 1);
+            let program = &mut self.programs[warp];
+            program.extend([lw(ROUNDS, BASE, COUNTS as i32 + 4 * rounds), addi(TARGET, 0, 0)]);
+            program.extend(body);
+            program.extend([addi(ROUNDS, ROUNDS, -1), bne(ROUNDS, 0, back)]);
+        }
+    }
 }
 
 impl Kernel {
     fn new(random: &mut Random) -> Self {
         let warps = 2 + random.below(3);
         let writes_memory = random.chance(95);
-        let pieces = 4 + random.below(20);
+        let only_loops = writes_memory && random.chance(5);
+        let pieces = if only_loops { 0 } else { 4 + random.below(20) };
+        let loops = match random.below(100) {
+            // Its number of rounds would be an unwritten word.
+            _ if !writes_memory => 0,
+            0..=9 => LOOPS,
+            10..=39 => 1,
+            _ => only_loops as usize,
+        };
         let sharing = random.pick(&[0, 5, 20, 60]);
         let owned_signals = random.chance(50);
         let reduction = random.pick(&ATOMICS);
-        let endless = random.chance(4).then(|| random.below(warps));
+        let endless = (!only_loops && random.chance(4)).then(|| random.below(warps));
         // Enough for every kernel that ends, or sometimes not.
-        let budget = if random.chance(5) { 20 + random.below(60) as u64 } else { 2000 };
+        let budget = if !only_loops && random.chance(5) { 20 + random.below(60) as u64 } else { 2000 };
 
         let mut builder =
             Builder { random, programs: vec![Vec::new(); warps], counts: [0; SIGNALS], sharing, owned_signals, reduction };
-        for _ in 0..pieces {
-            builder.piece();
+        // Where the loops are among the pieces.
+        let mut order = vec![false; pieces];
+        order.resize(pieces + loops, true);
+        builder.random.shuffle(&mut order);
+        let mut loops_built = 0;
+        for is_loop in order {
+            if is_loop {
+                builder.go_round(loops_built);
+                loops_built += 1;
+            } else {
+                builder.piece();
+            }
         }
         let mut programs = builder.programs;
         if let Some(warp) = endless {
@@ -283,7 +366,9 @@ impl Kernel {
             words.extend([addi(13, 0, warp as i32), bne(WARP, 13, 4 * (code.len() as i32 + 1))]);
             words.extend(code);
         }
-        Self { words, warps, budget }
+        // Loops alone are legal, and the budget is enough for them.
+        let guaranteed_end = only_loops.then_some(End::AllWdone);
+        Self { words, warps, budget, guaranteed_end }
     }
 
     fn print(&self) {
@@ -397,7 +482,11 @@ fn check(seed: u64) -> Vec<End> {
     let machine = Machine::new(rom_of(&kernel.words), kernel.budget);
     let (outcome, reference) = naive_races::run(machine.clone(), &mut RoundRobin::new());
     let reference = reference.close().unwrap();
-    let mut ends = vec![End::of(&outcome)];
+    let end = End::of(&outcome);
+    if let Some(guaranteed) = kernel.guaranteed_end {
+        assert_eq!(end, guaranteed, "the generator guarantees another end than {outcome:?}");
+    }
+    let mut ends = vec![end];
 
     let mut compare = |order: String, schedule: &mut dyn FnMut(&[usize]) -> usize| {
         *on_panic.order.borrow_mut() = order;
@@ -455,7 +544,9 @@ fn check_all(first: u64, count: u64, host_threads: u64) -> ([usize; End::ALL.len
 #[test]
 fn the_kernels_fit_the_geometry() {
     assert!(BLOCKS >= 4, "each warp of a kernel has a block of its own");
-    assert!(SIGNALS < SIGNALS_PER_MACHINE && WARPS_PER_MACHINE >= 4);
+    assert!(LOOP_SIGNALS as usize + 2 * LOOPS <= SIGNALS_PER_MACHINE && WARPS_PER_MACHINE >= 4);
+    assert!(MOST_ROUNDS < THREADS_PER_WARP, "a block has a word for each number of rounds");
+    assert!(THREADS_PER_WARP % 4 == 0, "no two warps of a loop write to one word");
     assert!(BARRIERS + 8 * BARRIERS_PER_WARP * 4 <= 2048, "every offset is an immediate");
 }
 
