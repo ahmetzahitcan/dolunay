@@ -47,8 +47,8 @@ not proved.
 2. **Random kernels, part 3: rounds and near misses**, in
    `model/src/random_tests.rs`: done, except for shrinking a failing kernel by
    removing pieces and rounds, which waits until a kernel fails. Kernels have
-   loops (`Builder::go_round`), and in about a third of the loops something
-   random goes wrong (`Builder::go_wrong`).
+   loops (`Builder::add_loop`), and about a third of the loops have random
+   faults (`inject_fault`, inside it).
    - **Do not aim the generator at known bugs** (maintainer, 2026-12-23). A loop
      gives a shape that random code rarely reaches; what goes wrong in it stays
      random, and `naive_races.rs` decides what it means. Only a kernel of
