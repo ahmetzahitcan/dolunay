@@ -15,41 +15,9 @@ use crate::geometry::{SIGNALS_PER_MACHINE, THREADS_PER_WARP, WARPS_PER_MACHINE};
 use crate::illegal::Illegal;
 use crate::machine::{Machine, Outcome};
 use crate::naive_races;
+use crate::random::Random;
 use crate::schedule::{RoundRobin, Schedule};
 use crate::test_code::*;
-
-/// SplitMix64 (Steele, Lea and Flood, OOPSLA 2014): the same numbers from the
-/// same seed on every machine.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ z >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ z >> 31
-    }
-
-    /// A number below `n`.
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-
-    fn chance(&mut self, percent: usize) -> bool {
-        self.below(100) < percent
-    }
-
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
-        from[self.below(from.len())]
-    }
-
-    fn shuffle<T>(&mut self, items: &mut [T]) {
-        for i in (1..items.len()).rev() {
-            items.swap(i, self.below(i + 1));
-        }
-    }
-}
 
 // The registers of a kernel, beside x20 and x21, which `sig` and `wait` use.
 const WARP: u32 = 5; // the warp's ID
@@ -475,7 +443,7 @@ impl Drop for OnPanic<'_> {
 /// they agree and that the second opinion does, and returns how it ended in
 /// each, the reference first.
 fn check(seed: u64) -> Vec<End> {
-    let mut random = Random(seed);
+    let mut random = Random::new(seed);
     let kernel = Kernel::new(&mut random);
     let on_panic = OnPanic { seed, kernel: &kernel, order: RefCell::new("round robin".into()) };
 
@@ -502,8 +470,9 @@ fn check(seed: u64) -> Vec<End> {
     compare("lowest first".into(), &mut |runnable| LowestFirst.next(runnable));
     compare("highest first".into(), &mut |runnable| HighestFirst.next(runnable));
     for _ in 0..3 {
-        let mut turns = RandomTurns(Random(random.next()));
-        compare(format!("random turns from {}", turns.0.0), &mut |runnable| turns.next(runnable));
+        let seed = random.next();
+        let mut turns = RandomTurns(Random::new(seed));
+        compare(format!("random turns from {seed}"), &mut |runnable| turns.next(runnable));
         let mut priorities = Priorities::new(&mut random, kernel.warps);
         compare(format!("priorities {:?}", &priorities.0[..kernel.warps]), &mut |runnable| priorities.next(runnable));
     }

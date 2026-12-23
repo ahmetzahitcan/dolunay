@@ -201,6 +201,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     prints the seed, the order and the kernel. `src/naive_races.rs` checks
     every run. For a long run:
     `RANDOM_SEED=0 RANDOM_COUNT=40000 cargo test --release --lib -- --ignored --nocapture random_kernels`.
+  - `src/random.rs`, for tests only: the random numbers of the random kernels,
+    and why the generator is our own. A seed must keep its meaning, so a change
+    there changes every kernel.
   - `src/test_code.rs`, for tests only: the instruction words that tests write
     programs with.
   - `src/geometry.rs`: the one place geometry is defined (§4): threads per

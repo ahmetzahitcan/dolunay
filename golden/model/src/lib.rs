@@ -20,6 +20,8 @@ pub mod inspector;
 #[cfg(test)]
 mod naive_races;
 #[cfg(test)]
+mod random;
+#[cfg(test)]
 mod random_tests;
 #[cfg(test)]
 mod test_code;
