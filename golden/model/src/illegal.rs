@@ -1,3 +1,5 @@
+use std::fmt::{self, Write};
+
 use crate::float;
 
 /// Acts the spec makes illegal, detected while executing an instruction. A run
@@ -8,10 +10,11 @@ use crate::float;
 pub enum Illegal {
     /// rm = 101 or 110 (`float::Error::ReservedRoundingMode`).
     ReservedRoundingMode,
-    /// A word that decodes to no instruction, a fetch from an unmapped
-    /// address, or a field value RISC-V assigns no instruction to, such as
-    /// funct3 = 011 in FSGNJ_S or FCMP_S (FINDINGS.md F7).
+    /// A word that decodes to no instruction, or a field value RISC-V assigns
+    /// no instruction to, such as funct3 = 011 in FSGNJ_S or FCMP_S
+    /// (FINDINGS.md F7).
     IllegalInstruction,
+    /// An access or a fetch at an address in no region (spec/MEMORY.md §1).
     UnmappedAddress,
     UnalignedAccess,
     StoreToRom,
@@ -83,6 +86,20 @@ pub enum Illegal {
     /// A `sig` or `wait` that leaves a split of a signal with a `sig` before it
     /// that does not happen before one after it (spec/RACES.md §3.1).
     BrokenSplit,
+}
+
+/// The name of the rule in an observation (CONTRACT.md §4): that of the
+/// variant, in lowercase words between hyphens, such as `store-conflict`.
+impl fmt::Display for Illegal {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for (i, c) in format!("{self:?}").char_indices() {
+            if c.is_ascii_uppercase() && i > 0 {
+                f.write_char('-')?;
+            }
+            f.write_char(c.to_ascii_lowercase())?;
+        }
+        Ok(())
+    }
 }
 
 /// An illegal act as the observation reports it (CONTRACT.md §4): the rule

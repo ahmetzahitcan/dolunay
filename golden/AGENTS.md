@@ -126,8 +126,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
 
 ## 6. Current state of the code
 
-- `model/` is a Rust package, `dolunay`: one library crate, `src/lib.rs`,
-  linked against Berkeley SoftFloat through `c/softfloat_shim.c`. Its code:
+- `model/` is a Rust package, `dolunay`: a library crate, `src/lib.rs`,
+  linked against Berkeley SoftFloat through `c/softfloat_shim.c`, and a command
+  that uses it, `src/main.rs`. Its code:
   - `src/control_unit.rs`: the enum `Instruction`, one variant per CSV row with
     its operands, and `decode`, maintained by hand (`CONTRACT.md` §3).
   - `src/float.rs` and `src/int_utils.rs`: instruction semantics as pure
@@ -186,6 +187,12 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     ID.
   - `src/inspector.rs`: read-only views of a machine, which take it by value
     so it cannot step while inspected, and iterate in ID order.
+  - `src/observation.rs`: the observation of a run as text (`CONTRACT.md` §4).
+    A rule's name in it is that of its variant in `src/illegal.rs`, so renaming
+    a variant changes the observation.
+  - `src/main.rs`: the command `dolunay IMAGE BUDGET`, which executes a flat
+    binary in the reference run and prints the observation. `tests/command.rs`
+    checks its exit status.
   - `src/illegal.rs`: the illegal acts the model detects, which end a run as
     `illegal`, and `Violation`, one of them with its first offender, the
     culprit (`CONTRACT.md` §4). `Illegal::may_carry_culprit` and
@@ -234,9 +241,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   state per host thread, the F semantics, the decoder on hand-encoded words, a
   thread's registers and flags, the CSRs, warp runs including `lw`/`sw`,
   store conflicts, `yield`, `wdone`, atomics and barriers, running a machine to each
-  `Outcome` and under several schedules, races between warps, and the
-  inspectors. Say how many tests ran and passed; do not claim a run you did
-  not see.
+  `Outcome` and under several schedules, races between warps, the
+  inspectors, the observation, and the command's exit status. Say how many tests
+  ran and passed; do not claim a run you did not see.
 
 ## 7. Building and running — the traps
 

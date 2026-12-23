@@ -250,9 +250,9 @@ does nothing ([`ISA.md`](ISA.md) §2; §7, D8).
 
 Under §2, a valid kernel never reads a byte nobody wrote, but an RTL's
 scratchpad holds something there, and a bitwise comparison of dumps
-(`../CONTRACT.md` §4) would fail on it. The observation would have to dump
-only written bytes, or mark the unwritten ones. Main memory, too, needs its own
-dump lines, since a kernel's output lands there after its last put.
+(`../CONTRACT.md` §4) would fail on it. So the observation marks the unwritten
+ones, and they are not compared. Main memory, too, needs its own dump lines,
+since a kernel's output lands there after its last put.
 
 ### 5.7 A warp of one thread
 
@@ -283,8 +283,8 @@ bytes, carved out by software from `xwarpid` and `xthrid`
    count wraps; it follows the number of warps (`../CONTRACT.md` §2, Open).
 6. **Transfers of length zero**, as pure signals between warps (§5.4); §3.1
    makes them illegal today.
-7. **The observation:** main-memory lines, and how unwritten scratchpad bytes
-   are dumped (§5.6); a change to `../CONTRACT.md` §4.
+7. **The observation:** main-memory lines (§5.6); a change to
+   `../CONTRACT.md` §4.
 8. **A third integer read port.** `dma.get` and `dma.put` read three integer
    registers (§4), unlike F's R4 instructions, which read float registers: the
    RTL needs a third read port on the integer register file, or two cycles to

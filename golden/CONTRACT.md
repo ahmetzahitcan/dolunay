@@ -1,7 +1,7 @@
 # Golden Model Contract
 
 **Status: authoritative for everything under `golden/`.** Written 2026-11-04;
-amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14, 2026-12-16, 2026-12-18, 2026-12-19 and 2026-12-21 for the redesign. History is in
+amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14, 2026-12-16, 2026-12-18, 2026-12-19, 2026-12-21 and 2026-12-23 for the redesign. History is in
 git.
 
 This file says what the golden model *is*, what it must guarantee, and what it is
@@ -185,7 +185,7 @@ detail, stop and ask for that detail to be written into this file *first*.
 | Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path | What kernels can express | `spec/` |
 | Output descriptor: format, tolerance metric for floats (ULP, absolute, relative), NaN and signed zero | What "same output" means | the kernel corpus |
 | DMA: the instructions and their rules (not MMIO, §2), drafted in `spec/MEMORY.md`; until it is approved, the parts of `spec/RACES.md` about transfers rest on that draft | What kernels can move between the memories; which accesses race | `spec/MEMORY.md` |
-| Signals: how many IDs and the width of a count (provisionally 32 and 16 bits), whether a count wraps, and the counts' line in the observation | What kernels can express; what G2 compares | `spec/RACES.md` §6.1 |
+| Signals: how many IDs and the width of a count (provisionally 32 and 16 bits), and whether a count wraps | What kernels can express | `spec/RACES.md` §6.1 |
 | How the timing CSRs (`cycle`, `time`, `instret`, the HPM counters) work in this variant | What kernels can measure on the machine | `spec/` |
 | The memory map and the initial PC | Where code and data live; where every thread starts | `spec/` |
 
@@ -255,14 +255,26 @@ not change are its invariants:
 
 ```
 # dolunay-observation v0
-program       <sha256 of the loaded image>
 geometry      <warps>x<threads>
 termination   all-wdone | timeout | illegal
-illegal       warp <w> threads=0x<mask> pc=0x<hex> [thread=<t>]: <rule broken>
-with          warp <w> threads=0x<mask> pc=0x<hex> word=0x<addr> | signal=<s>
-thread <w>.<t> pc=0x<hex> fflags=0x<hex>
-spad          0x<addr> : <hex bytes ...>
+illegal       warp=<w> threads=0x<mask> pc=0x<hex> [thread=<t>] rule=<name>
+with          warp=<w> threads=0x<mask> pc=0x<hex> word=0x<addr> | signal=<s>
+signal <s> count=0x<hex>
+thread <w>.<t> pc=0x<hex> [fflags=0x<hex>] [x<n>=0x<hex> ...] [f<n>=0x<hex> ...]
+spad          0x<addr> : <16 bytes>
 ```
+
+A line is words separated by spaces, however many, and its first word says what
+the line is. `0x` is followed by lowercase hex without leading zeros; IDs and
+register numbers are decimal. There is one `signal` line per signal and one
+`thread` line per thread, in order of ID.
+
+What was never written has no value, and none is shown. A `thread` line leaves
+out `fflags` and every register the thread has not written. A `spad` line has
+16 bytes, two hex digits each, or `--` for one never written; a line of nothing
+but `--` is left out.
+
+The paths of a warp need no line: after `all-wdone`, each warp is one path.
 
 The `illegal` line appears only with `termination illegal`. A deadlock is
 reported on it like any other illegal act, at the instruction that completes
@@ -272,7 +284,8 @@ per-thread state. Barrier state is in memory, so the `spad` lines show it
 (`spec/BARRIERS.md`).
 
 `threads` is every thread of the active path that executed the illegal
-instruction, and `pc` its PC. `thread` is the first offender: the lowest-ID
+instruction, and `pc` its PC. `rule` is the model's name for the rule broken,
+such as `store-conflict`. `thread` is the first offender: the lowest-ID
 thread that breaks a rule by its own registers, its own ID or the memory it
 accesses, and the line gives the rule that thread broke. For a store conflict,
 it is the lowest-ID thread whose store overlaps the store of a thread with a
@@ -306,7 +319,8 @@ of the first *t* that does not happen before it.
 How an observation is compared depends on what it is compared with:
 
 - **The model against the RTL (G2):** the whole architectural state must match
-  **bitwise** — every line above, floats included.
+  **bitwise** — every line above, floats included. What the model shows no value
+  for is not compared.
 - **A run against the kernel's intended output (G1):** only the kernel's
   **output** is compared — `termination`, and the regions its output descriptor
   names, under the descriptor's rules. Lines the descriptor does not cover are
@@ -372,9 +386,9 @@ Rules that follow:
   specialization, which gives the canonical NaN the RISC-V specification
   requires. It is fetched (`git submodule update --init`), never copied into
   the repository.
-- **One kernel builder.** The program image's sha256 is part of the observation,
-  so two RISC-V toolchains would produce two "same" programs. Do not add a
-  second one (for example in WSL) without the maintainer's approval.
+- **One kernel builder.** Two RISC-V toolchains make two different images of one
+  kernel, and so different observations. Do not add a second one (for example in
+  WSL) without the maintainer's approval.
 
 ---
 

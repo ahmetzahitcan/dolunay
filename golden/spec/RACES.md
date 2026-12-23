@@ -1,6 +1,6 @@
 # Races between warps
 
-**Status: approved 2026-12-14; amended 2026-12-16, 2026-12-21 and 2026-12-22.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-14; amended 2026-12-16, 2026-12-21, 2026-12-22 and 2026-12-23.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -327,9 +327,7 @@ its cost grows with the number of IDs, not of warps.
       count that wraps, compared modulo its width. A wait is then ambiguous
       once the count lies half the range or more past its target, so that
       change needs a rule making it illegal.
-   2. **The observation:** counts are architectural state, which G2 compares
-      bitwise; `../CONTRACT.md` §4 has no line for them.
-   3. **Zero-length transfers as signals** ([`MEMORY.md`](MEMORY.md) §6.6):
+   2. **Zero-length transfers as signals** ([`MEMORY.md`](MEMORY.md) §6.6):
       signals may make them unnecessary.
 2. **Which warps provably never end** (§5.3): at least a control transfer to
    the instruction itself, such as `j .`.

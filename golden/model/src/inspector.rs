@@ -47,7 +47,18 @@ impl Inspector {
         if !address.is_multiple_of(4) {
             panic!("Error in inspector!")
         }
-        match self.machine.address_space().read(address, 4) {
+        self.load(address, 4)
+    }
+
+    /// The byte at `address`, as [`Inspector::load_word`] gives a word.
+    ///
+    /// Panics: if `address` is unmapped.
+    pub fn load_byte(&self, address: u32) -> Option<u8> {
+        self.load(address, 1).map(|value| value as u8)
+    }
+
+    fn load(&self, address: u32, size: u32) -> Option<u32> {
+        match self.machine.address_space().read(address, size) {
             Ok(value) => Some(value),
             Err(Illegal::UnwrittenMemory | Illegal::PastImageEnd) => None,
             Err(e) => panic!("Error in inspector! {e:?}"),

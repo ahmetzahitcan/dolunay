@@ -16,6 +16,7 @@ pub mod machine;
 pub mod schedule;
 pub mod signals;
 pub mod inspector;
+pub mod observation;
 
 #[cfg(test)]
 mod naive_races;

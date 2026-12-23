@@ -6,7 +6,7 @@ once its content has been acted on or moved into its owning file
 
 ## Where the work stands
 
-- The model code of steps 1–7 below is in.
+- The model code of steps 1–7 and 9 below is in.
   [`AGENTS.md`](AGENTS.md) §6 describes the code.
 - **Random kernels** test the race checker: each runs in nine interleavings,
   which must agree, and a second, naive checker (`model/src/naive_races.rs`)
@@ -21,11 +21,6 @@ once its content has been acted on or moved into its owning file
 
 ## Waiting for the maintainer
 
-**Which comes first: step 9 or `MEMORY.md`?** Asked on 2026-12-23, not answered.
-The agent recommended step 9, although step 8 is before it in the maintainer's
-order: nothing blocks it, and without it no real kernel runs, which is what the
-paper lacks most. `MEMORY.md` is design work with the maintainer first.
-
 **Is `illegal` too harsh for a race?** The maintainer is thinking it through;
 [`spec/RACES.md`](spec/RACES.md) §6, item 3, has the question and the
 arguments. The agent suggested keeping the kernel illegal, an option to continue
@@ -38,6 +33,10 @@ could also strengthen the random tests: compare between interleavings the races
 with nothing illegal before them. That these are the same in each is a guess,
 not proved.
 
+**Who rewrites a kernel in `../ss/`?** The command of step 9 has no real kernel
+to run: every old one ends as `illegal` in its start-up code
+([`FINDINGS.md`](FINDINGS.md) F8), and `../ss/` is read-only from here.
+
 ## What comes next
 
 1. **Model code**, the rest of the maintainer's order (2026-12-16), each a
@@ -47,20 +46,8 @@ not proved.
    |---|---|---|
    | 1–7 | writable scratchpad; accesses listed by `Step`; atomics and `xrank`; barriers; `run`, schedules and budgets; signals; the race checker | done |
    | 8 | DMA | once `MEMORY.md` is approved |
-   | 9 | observation (`CONTRACT.md` §4) and a binary that prints it | ask first: the questions below |
+   | 9 | observation (`CONTRACT.md` §4) and a binary that prints it | done |
    | 10 | sanity runs in other interleavings (`spec/RACES.md` §5.2) | ask first: which, how many, how a difference is reported |
-
-   Step 9 needs answers from the maintainer before a plan. `CONTRACT.md` §4:
-   - has no line for the counts of the signals (`spec/RACES.md` §6.1);
-   - gives each thread's `pc` and `fflags`, but not its registers, although the
-     model and the RTL must agree on "the whole architectural state";
-   - does not say how to show what was never written: bytes of the scratchpad
-     (`spec/MEMORY.md` §5.6), registers, `fflags`;
-   - has a sha256 of the program, and the model has no dependency in Rust: write
-     the hash, or take a crate?
-
-   And the binary needs to know what file it loads. The ROM is 4 KiB, a
-   placeholder, and so is the initial PC.
 2. **`RACES.md` §6:** the open items of signals (§6.1) and which warps
    provably never end (§6.2). Item 3 waits for the maintainer, above.
 3. **`MEMORY.md`:** D1–D8 approved, D13 dropped. Next: whether serialising a
