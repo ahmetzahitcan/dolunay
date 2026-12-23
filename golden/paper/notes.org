@@ -20,7 +20,7 @@ Every behaviour is specified, TBD or illegal; none is left to the
 implementation. Within a warp, the order of the paths is fixed. Between warps it
 is free, and races are illegal, so a valid kernel has one result.
 - Where :: CONTRACT.md §1, spec/EXECUTION-MODEL.md, spec/RACES.md §1-§5
-- Missing :: spec/MEMORY.md (DMA) is a draft; sections still TBD
+- Missing :: DMA is not in the model yet; sections of the spec still TBD
 
 ** One race-free run stands for every interleaving
 If one run has no race, no interleaving of the warps has one, and all give the

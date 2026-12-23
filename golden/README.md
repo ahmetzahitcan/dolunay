@@ -11,8 +11,8 @@ New here? Read in this order:
    format, and the environment. **Authoritative.**
 2. [`AGENTS.md`](AGENTS.md) — working rules and a map of every document here.
 3. [`spec/`](spec/) — Dolunay's specification documents: the ISA, the
-   execution model, atomic accesses, barriers and races between warps,
-   approved with TBD sections; memory and DMA, a draft.
+   execution model, atomic accesses, barriers, memory and DMA, and races
+   between warps, approved with TBD sections.
 4. [`FINDINGS.md`](FINDINGS.md) — problems found outside `golden/`, waiting to
    be reported.
 
@@ -21,7 +21,7 @@ New here? Read in this order:
 | | |
 |---|---|
 | Machine modelled | the **next** variant: threads in lockstep per path, the PC rule, whole-warp finishing, scratchpad + DMA, barriers in memory |
-| Specification | RISC-V standard + [`spec/`](spec/): the ISA, the execution model, atomic accesses, barriers and races between warps, approved; memory and DMA a draft; the timing CSRs, the warp-level data instructions and the memory map are TBD |
+| Specification | RISC-V standard + [`spec/`](spec/): the ISA, the execution model, atomic accesses, barriers, memory and DMA, and races between warps, approved; the timing CSRs, the warp-level data instructions and the memory map are TBD |
 | Design | the model executes the spec literally; a program of its own, in Rust |
 | Code | **a skeleton** — the Rust package in `model/`, linked against Berkeley SoftFloat: the decoder; the RV32I and F semantics; a machine of warps stepped one instruction of the active path at a time; branches and `jalr` splitting the active path by next PC; `lw`, `flw`, `lb`, `lbu`, `lh`, `lhu`, `sb`, `sh`, `sw`, and `fsw`, atomic per instruction, with store conflicts illegal; a scratchpad at a placeholder base and size, reading an unwritten byte or fetching from it illegal; reads of unwritten registers illegal; the CSRs and the Zicsr instructions; `yield` and `wdone`; warps taking turns in order of ID, skipping a finished warp, as the model's own choice of interleaving; a run to its end, with an instruction budget per warp, under any schedule; the warp-level atomics and `xrank`; barriers (`binit`, `bsync`); signals (`sig`, `wait`), with a count per ID that does not wrap, and the deadlock of every warp waiting illegal; read-only inspectors over a machine; the observation of a run, which the command `dolunay` prints; races between the accesses of different warps illegal, ordered by signals, and broken splits of signals illegal; `fence` does nothing; the timing CSRs are `todo!()`, TBD in the spec |
 | Memory | a 4 KiB ROM at address 0, which holds the program's image, and the scratchpad at a placeholder base and size; no main memory or DMA yet |

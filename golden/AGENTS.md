@@ -228,8 +228,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   `wait` and the `wamo.<op>` atomics (`spec/ISA.md` §4), all specified
   (`spec/BARRIERS.md`, `spec/RACES.md` §3.1, `spec/ATOMICS.md` §1.1); all
   are implemented. The CSV has no rows for the
-  atomics, `sig` or `wait` (`FINDINGS.md` F10). The DMA instructions are drafted in
-  `spec/MEMORY.md` §4.
+  atomics, `sig` or `wait` (`FINDINGS.md` F10). The DMA instructions are
+  specified (`spec/MEMORY.md` §3–§4), and not implemented yet.
 - Warps run in any interleaving (`spec/RACES.md`). `RoundRobin`
   is the model's own choice of interleaving, which the spec
   allows (`spec/RACES.md` §5.2). Not implemented yet:

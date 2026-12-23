@@ -9,6 +9,7 @@ so.
 | [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) | approved, with TBD sections — warp program order, paths, lockstep, memory axioms |
 | [`ATOMICS.md`](ATOMICS.md) | approved, with TBD sections — warp-level atomic accesses |
 | [`BARRIERS.md`](BARRIERS.md) | approved — `binit` and `bsync` |
+| [`MEMORY.md`](MEMORY.md) | approved, with TBD sections — the scratchpad, main memory and DMA |
 | [`RACES.md`](RACES.md) | approved, with TBD sections — races between warps, happens-before, signals |
 
 The machine is specified by the ratified RISC-V specifications plus the

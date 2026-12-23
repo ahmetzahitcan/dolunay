@@ -5,7 +5,7 @@
 [`README.md`](README.md#terminology).
 
 If the warps took turns in a fixed order, a warp that stalls — waiting for a
-transfer ([`MEMORY.md`](MEMORY.md), draft), or on a bank conflict — would
+transfer ([`MEMORY.md`](MEMORY.md)), or on a bank conflict — would
 stall every warp. This document lets the warps run in any interleaving
 instead, and keeps the spec
 deterministic by making a **race** between warps illegal, with only
@@ -125,9 +125,9 @@ A warp whose target is never reached waits forever (§5.3).
 A **race** is two conflicting accesses, neither of which happens before the
 other. A race is **illegal**.
 
-This rule subsumes the lock of [`MEMORY.md`](MEMORY.md) §3.4: an access to a
-block in flight is a race unless it happens before the issue or after a wait
-that covers the transfer.
+So from a transfer's issue until a wait that covers it, the block it reads may
+only be read, and the block it writes may not be touched at all
+([`MEMORY.md`](MEMORY.md) §3.4).
 
 Breaking the rule of §3.1 is illegal like a race, and reported like one: the
 two `sig`s, and the `wait` that made the split.
@@ -320,15 +320,12 @@ its cost grows with the number of IDs, not of warps.
 
 ## 6. TBD
 
-1. **Signals (§3.1).** Open:
-   1. **How many IDs, and the width of a count.** Provisionally 32 IDs and
-      16 bits, kept small for the RTL, with a `sig` past the top illegal
-      (§3.1). If kernels need more `sig`s than a count holds, the plan is a
-      count that wraps, compared modulo its width. A wait is then ambiguous
-      once the count lies half the range or more past its target, so that
-      change needs a rule making it illegal.
-   2. **Zero-length transfers as signals** ([`MEMORY.md`](MEMORY.md) §6.6):
-      signals may make them unnecessary.
+1. **Signals (§3.1): how many IDs, and the width of a count.** Provisionally
+   32 IDs and 16 bits, kept small for the RTL, with a `sig` past the top
+   illegal (§3.1). If kernels need more `sig`s than a count holds, the plan is
+   a count that wraps, compared modulo its width. A wait is then ambiguous once
+   the count lies half the range or more past its target, so that change needs
+   a rule making it illegal.
 2. **Which warps provably never end** (§5.3): at least a control transfer to
    the instruction itself, such as `j .`.
 3. **Whether `illegal` is too harsh for a race** (raised by the maintainer,

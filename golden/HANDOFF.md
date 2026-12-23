@@ -17,7 +17,7 @@ once its content has been acted on or moved into its owning file
 - **A paper on the model** is planned (maintainer, 2026-12-23).
   [`paper/notes.org`](paper/notes.org) has what it could claim, what not, the
   evidence and what is missing. Add results there, with how they were measured.
-- `spec/MEMORY.md` is still a **draft**.
+- `spec/MEMORY.md` is approved (2026-12-23), and DMA is not in the model yet.
 
 ## Waiting for the maintainer
 
@@ -45,16 +45,11 @@ to run: every old one ends as `illegal` in its start-up code
    | Step | What | State |
    |---|---|---|
    | 1–7 | writable scratchpad; accesses listed by `Step`; atomics and `xrank`; barriers; `run`, schedules and budgets; signals; the race checker | done |
-   | 8 | DMA | once `MEMORY.md` is approved |
+   | 8 | DMA (`spec/MEMORY.md` §3) | next |
    | 9 | observation (`CONTRACT.md` §4) and a binary that prints it | done |
    | 10 | sanity runs in other interleavings (`spec/RACES.md` §5.2) | ask first: which, how many, how a difference is reported |
-2. **`RACES.md` §6:** the open items of signals (§6.1) and which warps
-   provably never end (§6.2). Item 3 waits for the maintainer, above.
-3. **`MEMORY.md`:** D1–D8 approved, D13 dropped. Next: whether serialising a
-   bank conflict must keep other warps out (§6.10, to analyse with the
-   maintainer); raise the third integer read port with the RTL side (§6.8),
-   align it with `RACES.md` (§6.9), then approve it, with its change to
-   `ISA.md` §4 (the DMA rows).
+2. **`RACES.md` §6:** how many signals there are and how wide a count is
+   (§6.1), and which warps provably never end (§6.2). Item 3 waits for the maintainer, above.
 
 ## How the maintainer works
 

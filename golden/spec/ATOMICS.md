@@ -1,6 +1,6 @@
 # Warp-level atomic accesses
 
-**Status: approved 2026-12-09; amended 2026-12-14 and 2026-12-16.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-09; amended 2026-12-14, 2026-12-16 and 2026-12-23.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -64,7 +64,7 @@ to any observer outside the warp ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md)
 §1), and the memory order interleaves whole elements
 ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §3). So the read and the write of an
 atomic access are adjacent in the memory order: no access by another warp, and
-none by DMA once it exists, falls between them.
+none by a transfer, falls between them.
 
 Within the warp, an atomic access is ordered with the warp's other accesses by
 the WPO, like any instruction.
@@ -76,7 +76,9 @@ loads and stores may access the same word; nothing marks a word as atomic.
 
 Between warps, two atomic accesses to the same word race unless they are
 ordered by happens-before, or both apply the same order-independent
-operation and discard the old value ([`RACES.md`](RACES.md) §2).
+operation and discard the old value ([`RACES.md`](RACES.md) §2). An atomic
+access writes its word, so until a wait covers a transfer it stays out of the
+transfer's block, whichever way that copies ([`MEMORY.md`](MEMORY.md) §3.4).
 
 ## 4. Analysis
 
@@ -132,5 +134,3 @@ path, beside `xrole`: `xrank` ([`ISA.md`](ISA.md) §3) provides it.
 ## 5. TBD
 
 1. **Widths** other than a word.
-2. **DMA:** whether an atomic access may target memory that a transfer in
-   flight reads or writes.

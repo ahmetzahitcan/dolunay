@@ -2,8 +2,9 @@
 
 **Status: approved 2026-12-05.** Started from the maintainer's proposal of
 2026-11-07; revised 2026-11-16 for the redesign, 2026-12-05 for the order
-of paths and of warps, 2026-12-14 for races between warps, and 2026-12-16 for `fence`. §1–§3 are the rules; §4 is analysis behind them and §5
-lists what is TBD. *TBD* and *illegal* have the meanings in
+of paths and of warps, 2026-12-14 for races between warps, 2026-12-16 for
+`fence`, and 2026-12-23 for bank conflicts. §1–§3 are the rules; §4 is analysis
+behind them and §5 lists what is TBD. *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
 ---
@@ -86,12 +87,12 @@ Further rules:
 **The warps run in any interleaving** ([`RACES.md`](RACES.md) §1). Each
 element of a warp's WPO is atomic to other warps. A warp that has executed
 `wdone` executes nothing more, and a warp waiting for a transfer
-([`MEMORY.md`](MEMORY.md) §3.3, draft) or a signal ([`RACES.md`](RACES.md)
+([`MEMORY.md`](MEMORY.md) §3.3) or a signal ([`RACES.md`](RACES.md)
 §3.1) nothing until its wait ends.
 
 The interleaving that one run takes is its **memory order**: one total
 order of every instruction the run executes, with a transfer's accesses at
-the instruction that issues it ([`MEMORY.md`](MEMORY.md) §5.1, draft). It
+the instruction that issues it ([`MEMORY.md`](MEMORY.md) §3.4). It
 differs between runs. For a race-free kernel, a load also returns, for each
 byte, the latest store to it before the load in the memory order, whichever
 interleaving that is ([`RACES.md`](RACES.md) §5.1). This follows from the
@@ -172,11 +173,19 @@ fault never splits a path, and there is no trap state to specify.
   only at explicit points.
 - **Hardware:** a warp's later loads must see its earlier stores from any
   thread, which means a per-warp store queue with forwarding across threads
-  rather than a per-thread one. Each instruction is atomic to other warps, so a
-  lockstep access that a banked scratchpad serialises over several cycles must
-  keep other warps' conflicting accesses out until it completes. Warps run
-  in any interleaving ([`RACES.md`](RACES.md)), so a stall of one warp need
-  not stall the others.
+  rather than a per-thread one. Warps run in any interleaving
+  ([`RACES.md`](RACES.md)), so a stall of one warp need not stall the others.
+- **Bank conflicts:** a banked scratchpad may spread one lockstep access over
+  several cycles, and other warps' accesses may then come in between. In a
+  kernel that is not illegal, a conflicting one never does. Happens-before
+  ([`RACES.md`](RACES.md) §3–§4) puts it before this access, and then it is
+  already complete, or after a `sig` or a transfer that follows this access.
+  That needs two things of the hardware:
+  - A `sig`, or the start of a transfer, takes effect only once its warp's
+    earlier accesses to memory are complete.
+  - No other atomic access to a word comes between an atomic's read and its
+    write. Two warps may add to one counter without any order
+    ([`RACES.md`](RACES.md) §2), and one of the adds could get lost.
 
 ---
 

@@ -123,23 +123,25 @@ detail, stop and ask for that detail to be written into this file *first*.
 - **Finishing.** Only the whole warp finishes: `wdone` is legal only when the
   active path holds every thread of the warp.
 - **Instructions are atomic.** To any observer outside the warp — another
-  warp, and DMA once it exists — each instruction of the warp program order has
+  warp, or a transfer — each instruction of the warp program order has
   been executed either by every thread of the path that executes it or by none.
   An implementation may spread an instruction over several cycles if no such
   observer can tell.
 - **Store conflicts are illegal.** Two threads of one lockstep instruction
   storing to overlapping bytes is illegal, whatever the values; the model
   reports it as the `illegal` termination.
-- **Memory.** A redesigned memory hierarchy around a **scratchpad + DMA**. The
-  previous variant's region decode, per-thread TLS port, leader selection and
-  replay are **not** assumed to survive. **The model owns every shared
+- **Memory.** A redesigned memory hierarchy around a **scratchpad + DMA**
+  (`spec/MEMORY.md`). The previous variant's region decode, per-thread TLS port,
+  leader selection and replay are **not** assumed to survive. **The model owns every shared
   resource**: every thread reaches shared memory through the model. There is
   **no memory-mapped I/O**: every mapped address is memory, and no access has a
   side effect beyond reading or writing it.
 - **No races between warps.** Two accesses from different warps to a
   common word, one of them a write, must be ordered by happens-before,
   whose only edges between warps are DMA handles and signals
-  (`spec/RACES.md` §3). A race is illegal. Within a warp, a load returns
+  (`spec/RACES.md` §3). A race is illegal. A transfer's
+  accesses count as another warp's here, even for the warp that issued it.
+  Within a warp, a load returns
   the latest store before it in the warp program order, so no
   communication needs a fence. `fence` does nothing (`spec/ISA.md` §2).
 - **Geometry.** A warp has 32 threads. How many warps a machine has is open.
@@ -171,7 +173,8 @@ detail, stop and ask for that detail to be written into this file *first*.
   specification documents in [`spec/`](spec/) — custom instructions, custom
   CSRs, exemptions from the standard, and the execution model.
   `spec/ISA.md`, `spec/EXECUTION-MODEL.md`, `spec/ATOMICS.md`,
-  `spec/BARRIERS.md` and `spec/RACES.md` are approved, with TBD sections.
+  `spec/BARRIERS.md`, `spec/MEMORY.md` and `spec/RACES.md` are approved, with
+  TBD sections.
   A custom instruction or CSR they do not specify is a labelled placeholder in
   the code.
 - **Repository.** The model lives here; the ISA specification is shared with the
@@ -184,10 +187,10 @@ detail, stop and ask for that detail to be written into this file *first*.
 | Warps per machine | How many warps exist; every kernel's indices | defined in one place; no other code assumes its value |
 | Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path | What kernels can express | `spec/` |
 | Output descriptor: format, tolerance metric for floats (ULP, absolute, relative), NaN and signed zero | What "same output" means | the kernel corpus |
-| DMA: the instructions and their rules (not MMIO, §2), drafted in `spec/MEMORY.md`; until it is approved, the parts of `spec/RACES.md` about transfers rest on that draft | What kernels can move between the memories; which accesses race | `spec/MEMORY.md` |
+| DMA: strided and two-dimensional transfers, and the layout of a handle | What kernels can move between the memories; how a warp computes another's handle | `spec/MEMORY.md` §6 |
 | Signals: how many IDs and the width of a count (provisionally 32 and 16 bits), and whether a count wraps | What kernels can express | `spec/RACES.md` §6.1 |
 | How the timing CSRs (`cycle`, `time`, `instret`, the HPM counters) work in this variant | What kernels can measure on the machine | `spec/` |
-| The memory map and the initial PC | Where code and data live; where every thread starts | `spec/` |
+| The memory map, the size of main memory, and the initial PC | Where code and data live, and how much fits; where every thread starts | `spec/` |
 
 **Rule:** every open item becomes a *named knob with a declared default*, plus a
 test proving the rest of the model does not depend on it. Resolve, don't
