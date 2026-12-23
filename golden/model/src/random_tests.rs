@@ -33,6 +33,7 @@ const LIMIT: u32 = 15; // the thread ID a split is made at
 const HALVES: u32 = 16; // the thread's halfword of the first block
 const ROUNDS: u32 = 17; // how many rounds of a loop are left
 const TARGET: u32 = 18; // the target of a loop's next `wait`
+const FAULT: u32 = 19; // the round of a loop in which something goes wrong
 
 /// A block is a word per thread.
 const BLOCK: u32 = 4 * THREADS_PER_WARP as u32;
@@ -61,8 +62,9 @@ const BARRIERS_PER_WARP: u32 = ((1 << (2 * DEPTH)) - 1) / 3;
 /// written.
 const SIGNALS: usize = 3;
 const READY: u32 = SIGNALS as u32;
-/// The signals of the loops, two each.
+/// The first of the loops' signals, two each.
 const LOOP_SIGNALS: u32 = READY + 1;
+const ALL_SIGNALS: usize = LOOP_SIGNALS as usize + 2 * LOOPS;
 const MOST_ROUNDS: usize = 6;
 
 const ATOMICS: [u32; 8] = [ADD, XOR, OR, AND, MIN, MAX, MINU, MAXU];
@@ -82,11 +84,16 @@ struct Kernel {
 struct Builder<'r> {
     random: &'r mut Random,
     programs: Vec<Vec<u32>>,
+    /// How many loops the kernel has, built or not.
+    loops: usize,
+    /// How many things go wrong in the loops built so far.
+    faults: usize,
     /// How many `sig`s have been built on each signal.
-    counts: [u32; SIGNALS],
+    counts: [u32; ALL_SIGNALS],
     /// How often, in percent, a warp accesses a block other than its own.
     sharing: usize,
-    /// Whether only one warp sends each signal, so that no split is broken.
+    /// Whether only one warp sends each signal that is not a loop's, so that no
+    /// split of it is broken.
     owned_signals: bool,
     /// The operation most reductions of this kernel use.
     reduction: u32,
@@ -135,17 +142,25 @@ impl Builder<'_> {
         }
     }
 
+    /// Sometimes, a signal of a loop, for a piece that is not part of it.
+    fn loop_signal(&mut self) -> Option<usize> {
+        let is_chosen = self.loops > 0 && self.random.chance(10);
+        is_chosen.then(|| LOOP_SIGNALS as usize + self.random.below(2 * self.loops))
+    }
+
     fn sig(&mut self, warp: usize) -> Vec<u32> {
-        let id = if self.owned_signals { warp } else { self.random.below(SIGNALS) };
-        if id >= SIGNALS {
-            return Vec::new();
-        }
+        let id = match self.loop_signal() {
+            Some(id) => id,
+            None if !self.owned_signals => self.random.below(SIGNALS),
+            None if warp < SIGNALS => warp,
+            None => return Vec::new(),
+        };
         self.counts[id] += 1;
         sig(id as u32).to_vec()
     }
 
     fn wait(&mut self) -> Vec<u32> {
-        let id = self.random.below(SIGNALS);
+        let id = self.loop_signal().unwrap_or_else(|| self.random.below(SIGNALS));
         let count = self.counts[id];
         let target = match self.random.below(100) {
             // Perhaps never reached.
@@ -210,42 +225,55 @@ impl Builder<'_> {
         code
     }
 
-    fn piece(&mut self) {
-        let warp = self.random.below(self.programs.len());
-        let code = match self.random.below(100) {
+    fn piece(&mut self, warp: usize) -> Vec<u32> {
+        match self.random.below(100) {
             0..=44 => self.access(warp),
             45..=62 => self.sig(warp),
             63..=80 => self.wait(),
             81..=88 => self.branch(warp),
             89..=96 => self.diverge(warp, 0..THREADS_PER_WARP, 0, 0),
             _ => vec![YIELD],
-        };
-        self.programs[warp].extend(code);
+        }
     }
 
     /// The kernel's loop number `n`: some warps go round together, so that each
     /// of its signals is split once or twice a round. They all enter it at this
-    /// moment of the imagined interleaving, and nothing else uses its signals
-    /// and its block, so it is legal and cannot deadlock.
+    /// moment of the imagined interleaving, so it is legal and cannot deadlock,
+    /// unless something goes wrong in it or another piece uses its signals.
     fn go_round(&mut self, n: usize) {
+
+        /// In one round of a loop, `warp` skips `code`, or executes something else
+        /// before it. Often that is harmless.
+        fn go_wrong(s: &mut Builder<'_>, warp: usize, round: i32, code: &mut Vec<u32>) {
+            let is_now = addi(FAULT, 0, round);
+            *code = if s.random.chance(50) {
+                [&[is_now, beq(ROUNDS, FAULT, 4 * (code.len() as i32 + 1))], &code[..]].concat()
+            } else {
+                let piece = s.piece(warp);
+                [&[is_now, bne(ROUNDS, FAULT, 4 * (piece.len() as i32 + 1))], &piece[..], code].concat()
+            };
+        }
+
         let mut warps: Vec<usize> = (0..self.programs.len()).collect();
         self.random.shuffle(&mut warps);
         warps.truncate(2 + self.random.below(warps.len() - 1));
         let rounds = 2 + self.random.below(MOST_ROUNDS - 1) as i32;
         let is_pipeline = self.random.chance(50);
-        // Without accesses, nothing but the splits can be wrong.
+        // A race would often end the run before a split is broken.
         let has_accesses = self.random.chance(50);
 
         let block = (LOOP_BLOCKS + BLOCK * n as u32) as i32;
         let signal = LOOP_SIGNALS + 2 * n as u32;
         let others = warps.len() as i32 - 1;
 
-        for (place, &warp) in warps.iter().enumerate() {
+        // What each warp executes in a round.
+        let mut bodies = Vec::new();
+        for place in 0..warps.len() {
             // What is written differs between rounds, so that a read of the
             // wrong round shows.
             let next = add(MIXED, MIXED, ROUNDS);
             let mix = add(MIXED, MIXED, LOADED);
-            let body = if is_pipeline {
+            bodies.push(if is_pipeline {
                 // spec/RACES.md §3.1: the first warp produces.
                 let (full, empty) = (signal, signal + 1);
                 if place == 0 {
@@ -265,12 +293,33 @@ impl Builder<'_> {
                 let read = if has_accesses { vec![lb(LOADED, BYTES, bytes(other)), mix] } else { vec![] };
                 let barrier = [&sig(signal)[..], &[addi(TARGET, TARGET, others + 1)], &wait_register(signal, TARGET)].concat();
                 [write, barrier.clone(), read, barrier].concat()
-            };
+            });
+        }
+
+        // The code at each instruction of a body, so that what goes wrong at one
+        // is not in the middle of what goes wrong at another.
+        let mut bodies: Vec<Vec<Vec<u32>>> =
+            bodies.into_iter().map(|body| body.into_iter().map(|word| vec![word]).collect()).collect();
+        let faults = if self.random.chance(33) { 1 + self.random.below(3) } else { 0 };
+        for _ in 0..faults {
+            let place = self.random.below(warps.len());
+            let at = self.random.below(bodies[place].len());
+            let round = 1 + self.random.below(rounds as usize) as i32;
+            go_wrong(self, warps[place], round, &mut bodies[place][at]);
+        }
+        self.faults += faults;
+
+        for (body, &warp) in bodies.iter().zip(&warps) {
+            let body = body.concat();
             let back = -4 * (body.len() as i32 + 1);
             let program = &mut self.programs[warp];
             program.extend([lw(ROUNDS, BASE, COUNTS as i32 + 4 * rounds), addi(TARGET, 0, 0)]);
             program.extend(body);
             program.extend([addi(ROUNDS, ROUNDS, -1), bne(ROUNDS, 0, back)]);
+        }
+        let sigs = if is_pipeline { [rounds, rounds * others] } else { [2 * rounds * (others + 1), 0] };
+        for (id, sigs) in (signal as usize..).zip(sigs) {
+            self.counts[id] += sigs as u32;
         }
     }
 }
@@ -295,8 +344,9 @@ impl Kernel {
         // Enough for every kernel that ends, or sometimes not.
         let budget = if !only_loops && random.chance(5) { 20 + random.below(60) as u64 } else { 2000 };
 
-        let mut builder =
-            Builder { random, programs: vec![Vec::new(); warps], counts: [0; SIGNALS], sharing, owned_signals, reduction };
+        let programs = vec![Vec::new(); warps];
+        let counts = [0; ALL_SIGNALS];
+        let mut builder = Builder { random, programs, loops, faults: 0, counts, sharing, owned_signals, reduction };
         // Where the loops are among the pieces.
         let mut order = vec![false; pieces];
         order.resize(pieces + loops, true);
@@ -307,10 +357,12 @@ impl Kernel {
                 builder.go_round(loops_built);
                 loops_built += 1;
             } else {
-                builder.piece();
+                let warp = builder.random.below(warps);
+                let code = builder.piece(warp);
+                builder.programs[warp].extend(code);
             }
         }
-        let mut programs = builder.programs;
+        let Builder { mut programs, faults, .. } = builder;
         if let Some(warp) = endless {
             programs[warp].push(J_SELF);
         }
@@ -335,7 +387,7 @@ impl Kernel {
             words.extend(code);
         }
         // Loops alone are legal, and the budget is enough for them.
-        let guaranteed_end = only_loops.then_some(End::AllWdone);
+        let guaranteed_end = (only_loops && faults == 0).then_some(End::AllWdone);
         Self { words, warps, budget, guaranteed_end }
     }
 
@@ -513,7 +565,7 @@ fn check_all(first: u64, count: u64, host_threads: u64) -> ([usize; End::ALL.len
 #[test]
 fn the_kernels_fit_the_geometry() {
     assert!(BLOCKS >= 4, "each warp of a kernel has a block of its own");
-    assert!(LOOP_SIGNALS as usize + 2 * LOOPS <= SIGNALS_PER_MACHINE && WARPS_PER_MACHINE >= 4);
+    assert!(ALL_SIGNALS <= SIGNALS_PER_MACHINE && WARPS_PER_MACHINE >= 4);
     assert!(MOST_ROUNDS < THREADS_PER_WARP, "a block has a word for each number of rounds");
     assert!(THREADS_PER_WARP % 4 == 0, "no two warps of a loop write to one word");
     assert!(BARRIERS + 8 * BARRIERS_PER_WARP * 4 <= 2048, "every offset is an immediate");
@@ -529,8 +581,8 @@ fn the_interleaving_of_a_random_kernel_changes_nothing() {
         (End::AllWdone, 250),
         (End::Timeout, 16),
         (End::Race, 200),
-        (End::BrokenSplit, 12),
-        (End::Deadlock, 8),
+        (End::BrokenSplit, 36),
+        (End::Deadlock, 19),
         (End::OtherIllegal, 20),
     ] {
         assert!(counts[end as usize] >= at_least, "{end:?} is too rare: {counts:?}");

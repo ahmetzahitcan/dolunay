@@ -80,6 +80,9 @@ fn branch(funct3: u32, rs1: u32, rs2: u32, by: i32) -> u32 {
     let low = (by >> 1 & 15) << 8 | (by >> 11 & 1) << 7;
     high | rs2 << 20 | rs1 << 15 | funct3 << 12 | low | 0x63
 }
+pub fn beq(rs1: u32, rs2: u32, offset: i32) -> u32 {
+    branch(0, rs1, rs2, offset)
+}
 pub fn bne(rs1: u32, rs2: u32, offset: i32) -> u32 {
     branch(1, rs1, rs2, offset)
 }
@@ -166,6 +169,7 @@ fn the_words_are_what_they_say() {
     assert_eq!(decode(j(1068)), Some(Jal { rd: 0, imm: 1068 }));
     // Backward, and at the ends of the range.
     for by in [-4, -1068, -2048, 2048, -4096, 4092] {
+        assert_eq!(decode(beq(5, 13, by)), Some(Beq { rs1: 5, rs2: 13, imm: by as u32 }));
         assert_eq!(decode(bne(5, 13, by)), Some(Bne { rs1: 5, rs2: 13, imm: by as u32 }));
         assert_eq!(decode(bltu(5, 13, by)), Some(Bltu { rs1: 5, rs2: 13, imm: by as u32 }));
         assert_eq!(decode(bgeu(5, 13, by)), Some(Bgeu { rs1: 5, rs2: 13, imm: by as u32 }));
