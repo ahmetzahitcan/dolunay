@@ -20,6 +20,9 @@ pub enum Illegal {
     StoreToRom,
     /// A fetch from the scratchpad (spec/MEMORY.md §1).
     FetchFromScratchpad,
+    /// A fetch past the end of the program's image (spec/MEMORY.md §2,
+    /// "Initial contents"), as when a program does not end with `wdone`.
+    FetchPastImageEnd,
     /// An instruction that executes once for the active path, given operands
     /// that differ between its threads where they must be the same
     /// (spec/ATOMICS.md §1).
@@ -27,10 +30,10 @@ pub enum Illegal {
     /// A read of a scratchpad byte that nothing has written
     /// (spec/MEMORY.md §2, "Initial contents").
     UnwrittenMemory,
-    /// A load or fetch of a byte past the end of the program's image
-    /// (spec/MEMORY.md §2, "Initial contents"). It is not `UnwrittenMemory`,
-    /// which suggests a missing store: nothing writes the code region.
-    PastImageEnd,
+    /// A load of a byte past the end of the program's image (spec/MEMORY.md
+    /// §2, "Initial contents"). It is not `UnwrittenMemory`, which suggests a
+    /// missing store: nothing writes the code region.
+    LoadPastImageEnd,
     StoreConflict,
     MisalignedInstructionAddress,
     /// A read of a register (`x1`–`x31`, `f0`–`f31`) or of `fflags` the
@@ -123,24 +126,26 @@ impl Illegal {
             ReservedRoundingMode | IllegalInstruction | NoSuchCsr | ReadOnlyCsr => false,
             // Acts of the path: its fetch, its one operand, its barrier, its
             // warp's other paths.
-            FetchFromScratchpad | NonUniformOperand | PartialWdone | NoBarrier
+            FetchFromScratchpad | FetchPastImageEnd | NonUniformOperand | PartialWdone | NoBarrier
             | BlockWithNoPausedPath | ReleaseAtDifferentInstructions => false,
             // Acts on the machine's signals, once for the path.
             NoSuchSignal | SignalCountOverflow | UnreachableTarget | EveryWarpWaiting | BrokenSplit => false,
             // A thread's own access, or the path's single access for an
             // atomic, `binit`, `bsync` or `jal`.
-            Race | UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | PastImageEnd
-            | BarrierRead | WriteToWaitingBarrier | BarrierOfAnotherWarp
-            | MisalignedInstructionAddress => true,
-            UnwrittenRegister | StoreConflict | NonzeroFrm | UnexpectedThread | ThreadAlreadyArrived => true,
+            Race | UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | BarrierRead
+            | WriteToWaitingBarrier | BarrierOfAnotherWarp | MisalignedInstructionAddress => true,
+            UnwrittenRegister | LoadPastImageEnd | StoreConflict | NonzeroFrm | UnexpectedThread
+            | ThreadAlreadyArrived => true,
         }
     }
 
     /// Whether this act is always some thread's fault: it is found only in a
-    /// thread's own registers, its own store or its own ID.
+    /// thread's own registers, its own load or store, or its own ID. An atomic
+    /// access to the code region is a `StoreToRom`, never a `LoadPastImageEnd`.
     pub fn must_carry_culprit(self) -> bool {
         use Illegal::*;
-        matches!(self, UnwrittenRegister | StoreConflict | NonzeroFrm | UnexpectedThread | ThreadAlreadyArrived)
+        matches!(self, UnwrittenRegister | LoadPastImageEnd | StoreConflict | NonzeroFrm | UnexpectedThread
+            | ThreadAlreadyArrived)
     }
 
     /// This act, found while evaluating thread `culprit`.

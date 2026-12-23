@@ -162,9 +162,11 @@ impl AddressSpace {
     /// only; fetching from the scratchpad is illegal (spec/MEMORY.md §1), and
     /// so is fetching past the image's end (§2, "Initial contents").
     pub fn fetch(&self, pc: u32) -> Result<u32, Illegal> {
+        assert!(pc.is_multiple_of(4), "Unaligned fetch reached address space!");
         match Region::of(pc) {
+            Region::Rom => self.read_image(pc, 4).ok_or(Illegal::FetchPastImageEnd),
             Region::Scratchpad => Err(Illegal::FetchFromScratchpad),
-            _ => self.read(pc, 4),
+            Region::Unmapped => Err(Illegal::UnmappedAddress),
         }
     }
 
@@ -188,20 +190,23 @@ impl AddressSpace {
             unreachable!("Unaligned access reached address space!")
         }
 
-        let size = size as usize;
         match Region::of(address) {
-            Region::Rom => {
-                let offset = (address - ROM_ADDRESS) as usize;
-                let bytes = self.image.get(offset..offset + size).ok_or(Illegal::PastImageEnd)?;
-                Ok(little_endian(bytes.iter().copied()))
-            },
+            Region::Rom => self.read_image(address, size).ok_or(Illegal::LoadPastImageEnd),
             Region::Scratchpad => {
                 let offset = (address - SCRATCHPAD_BASE) as usize;
-                let bytes: Option<Vec<u8>> = self.scratchpad[offset..offset + size].iter().copied().collect();
+                let bytes: Option<Vec<u8>> = self.scratchpad[offset..offset + size as usize].iter().copied().collect();
                 bytes.map(|b| little_endian(b.into_iter())).ok_or(Illegal::UnwrittenMemory)
             },
             Region::Unmapped => Err(Illegal::UnmappedAddress),
         }
+    }
+
+    /// The `size` bytes at `address` of the code region, little-endian,
+    /// zero-extended, or `None` if one of them is past the image's end.
+    fn read_image(&self, address: u32, size: u32) -> Option<u32> {
+        let offset = (address - ROM_ADDRESS) as usize;
+        let bytes = self.image.get(offset..offset + size as usize)?;
+        Some(little_endian(bytes.iter().copied()))
     }
 
     /// A store from warp `warp_id`. A store to a pair that holds a barrier
@@ -391,9 +396,9 @@ mod tests {
         let address_space = AddressSpace::new(Rc::new([1, 2, 3, 4, 5, 6]));
         assert_eq!(address_space.fetch(0), Ok(0x0403_0201));
         assert_eq!(address_space.load(4, 2), Ok(0x0605));
-        assert_eq!(address_space.load(4, 4), Err(Illegal::PastImageEnd));
-        assert_eq!(address_space.load(6, 1), Err(Illegal::PastImageEnd));
-        assert_eq!(address_space.fetch(8), Err(Illegal::PastImageEnd));
+        assert_eq!(address_space.load(4, 4), Err(Illegal::LoadPastImageEnd));
+        assert_eq!(address_space.load(6, 1), Err(Illegal::LoadPastImageEnd));
+        assert_eq!(address_space.fetch(8), Err(Illegal::FetchPastImageEnd));
     }
 
     #[test]

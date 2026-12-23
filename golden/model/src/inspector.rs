@@ -60,7 +60,7 @@ impl Inspector {
     fn load(&self, address: u32, size: u32) -> Option<u32> {
         match self.machine.address_space().read(address, size) {
             Ok(value) => Some(value),
-            Err(Illegal::UnwrittenMemory | Illegal::PastImageEnd) => None,
+            Err(Illegal::UnwrittenMemory | Illegal::LoadPastImageEnd) => None,
             Err(e) => panic!("Error in inspector! {e:?}"),
         }
     }
