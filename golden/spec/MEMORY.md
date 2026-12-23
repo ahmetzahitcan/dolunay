@@ -47,7 +47,9 @@ DMA.
 - **Initial contents.** No byte of the scratchpad has a value until a store,
   an atomic access, `binit`, `bsync` or a transfer writes it. Reading a byte
   before then is illegal, as reading a register before writing it is
-  ([`ISA.md`](ISA.md) §2).
+  ([`ISA.md`](ISA.md) §2). The code region holds the program's image, a flat
+  binary, from its base. A byte past the image's end has no value, and loading
+  or fetching it is illegal.
 
 ## 3. DMA
 
@@ -315,7 +317,7 @@ Each is a proposal; the alternatives are what the draft rejected.
 | D1 | Main memory is a separate address space, reached only by DMA (maintainer, §1) | main memory mapped into the thread address space, with slow loads and stores | Threads cannot touch main memory directly; in exchange, every thread access has scratchpad latency, and main memory never takes part in the warps' memory order |
 | D2 | Code is in its own read-only region at 0 (maintainer, §1) | code in the scratchpad, loaded by DMA | Code does not compete with data for scratchpad space or banks; a kernel cannot load code at run time |
 | D3 | Banks are not architectural: conflicts cost only time (maintainer, §2; whether serialising must keep other warps out is §6, item 10) | a bank layout in the spec, with conflicts illegal or counted | The spec stays simple and the RTL free to choose; kernels cannot rely on conflict-free patterns beyond profiling |
-| D4 | Reading an unwritten scratchpad byte is illegal (maintainer, §2) | initial contents zero; or loaded from the program image | Catches uninitialised reads, as for registers; costs the observation a way to skip unwritten bytes (§5.6) |
+| D4 | Reading an unwritten scratchpad byte, or a byte of the code region past the image's end, is illegal (maintainer, §2) | initial contents zero; or loaded from the program image | Catches uninitialised reads, as for registers; costs the observation a way to skip unwritten bytes (§5.6) |
 | D5 | Transfers are asynchronous, completed by `dma.wait` (maintainer, §3.3) | synchronous: the transfer completes within its instruction | Keeps DMA's point, overlapping copies with computation; synchronous would stall every warp for the whole copy ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5) |
 | D6 | A block in flight is locked, and accessing it is illegal (maintainer, §3.4) | DMA as a scheduled agent, copying a fixed amount per turn | The spec stays timeless and DMA takes no turns; software cannot consume a block while it streams in |
 | D7 | Issued once per active path, operands uniform (maintainer, §3.2) | one transfer per thread | Matches atomics and barriers |

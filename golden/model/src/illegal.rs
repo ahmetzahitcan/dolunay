@@ -24,6 +24,10 @@ pub enum Illegal {
     /// A read of a scratchpad byte that nothing has written
     /// (spec/MEMORY.md §2, "Initial contents").
     UnwrittenMemory,
+    /// A load or fetch of a byte past the end of the program's image
+    /// (spec/MEMORY.md §2, "Initial contents"). It is not `UnwrittenMemory`,
+    /// which suggests a missing store: nothing writes the code region.
+    PastImageEnd,
     StoreConflict,
     MisalignedInstructionAddress,
     /// A read of a register (`x1`–`x31`, `f0`–`f31`) or of `fflags` the
@@ -108,8 +112,9 @@ impl Illegal {
             NoSuchSignal | SignalCountOverflow | UnreachableTarget | EveryWarpWaiting | BrokenSplit => false,
             // A thread's own access, or the path's single access for an
             // atomic, `binit`, `bsync` or `jal`.
-            Race | UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | BarrierRead
-            | WriteToWaitingBarrier | BarrierOfAnotherWarp | MisalignedInstructionAddress => true,
+            Race | UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | PastImageEnd
+            | BarrierRead | WriteToWaitingBarrier | BarrierOfAnotherWarp
+            | MisalignedInstructionAddress => true,
             UnwrittenRegister | StoreConflict | NonzeroFrm | UnexpectedThread | ThreadAlreadyArrived => true,
         }
     }

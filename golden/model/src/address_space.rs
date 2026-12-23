@@ -130,7 +130,10 @@ pub enum BarrierWrite {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddressSpace {
-    rom: Rc<[u8; ROM_SIZE]>,
+    /// The program's image, which the code region holds from its base. A byte
+    /// of the region past the image's end has no value (spec/MEMORY.md §2,
+    /// "Initial contents").
+    image: Rc<[u8]>,
     /// Each byte of the scratchpad, `None` until something writes it: reading
     /// it before then is illegal (spec/MEMORY.md §2, "Initial contents").
     scratchpad: Box<[Option<u8>; SCRATCHPAD_SIZE]>,
@@ -147,12 +150,17 @@ fn little_endian(bytes: impl Iterator<Item = u8>) -> u32 {
 }
 
 impl AddressSpace {
-    pub fn new(rom: Rc<[u8; ROM_SIZE]>) -> AddressSpace {
-        AddressSpace { rom, scratchpad: Box::new([None; SCRATCHPAD_SIZE]), barriers: BTreeMap::new() }
+    /// The code region holds `image`, and nothing has written the scratchpad.
+    ///
+    /// Panics: if `image` is larger than the code region.
+    pub fn new(image: Rc<[u8]>) -> AddressSpace {
+        assert!(image.len() <= ROM_SIZE, "an image of {} bytes does not fit in {ROM_SIZE}", image.len());
+        AddressSpace { image, scratchpad: Box::new([None; SCRATCHPAD_SIZE]), barriers: BTreeMap::new() }
     }
 
     /// The instruction word at `pc`. Code is fetched from the code region
-    /// only; fetching from the scratchpad is illegal (spec/MEMORY.md §1).
+    /// only; fetching from the scratchpad is illegal (spec/MEMORY.md §1), and
+    /// so is fetching past the image's end (§2, "Initial contents").
     pub fn fetch(&self, pc: u32) -> Result<u32, Illegal> {
         match Region::of(pc) {
             Region::Scratchpad => Err(Illegal::FetchFromScratchpad),
@@ -161,9 +169,9 @@ impl AddressSpace {
     }
 
     /// The `size` bytes at `address`, little-endian, zero-extended, as a load
-    /// or an atomic access reads them. Reading a scratchpad byte that nothing
-    /// has written is illegal (spec/MEMORY.md §2, "Initial contents"), and so
-    /// is reading a pair that holds a barrier (spec/BARRIERS.md §2).
+    /// or an atomic access reads them. Reading a byte that has no value is
+    /// illegal (spec/MEMORY.md §2, "Initial contents"), and so is reading a
+    /// pair that holds a barrier (spec/BARRIERS.md §2).
     pub fn load(&self, address: u32, size: u32) -> Result<u32, Illegal> {
         if self.barriers.contains_key(&pair_of(address)) {
             return Err(Illegal::BarrierRead);
@@ -172,9 +180,8 @@ impl AddressSpace {
     }
 
     /// The `size` bytes at `address`, little-endian, zero-extended, whatever
-    /// the barriers: what an observer outside the machine sees. Reading a
-    /// scratchpad byte that nothing has written is illegal (spec/MEMORY.md
-    /// §2, "Initial contents").
+    /// the barriers: what an observer outside the machine sees. Reading a byte
+    /// that has no value is illegal (spec/MEMORY.md §2, "Initial contents").
     pub fn read(&self, address: u32, size: u32) -> Result<u32, Illegal> {
         debug_assert!(matches!(size, 1 | 2 | 4), "Invalid load size {size}");
         if !address.is_multiple_of(size) {
@@ -185,7 +192,8 @@ impl AddressSpace {
         match Region::of(address) {
             Region::Rom => {
                 let offset = (address - ROM_ADDRESS) as usize;
-                Ok(little_endian(self.rom[offset..offset + size].iter().copied()))
+                let bytes = self.image.get(offset..offset + size).ok_or(Illegal::PastImageEnd)?;
+                Ok(little_endian(bytes.iter().copied()))
             },
             Region::Scratchpad => {
                 let offset = (address - SCRATCHPAD_BASE) as usize;
@@ -374,6 +382,18 @@ mod tests {
         assert_eq!(address_space.load(SCRATCHPAD_BASE, 1), Ok(0x7F));
         assert_eq!(address_space.load(SCRATCHPAD_BASE, 2), Err(Illegal::UnwrittenMemory));
         assert_eq!(address_space.load(SCRATCHPAD_BASE, 4), Err(Illegal::UnwrittenMemory));
+    }
+
+    #[test]
+    fn reading_past_the_end_of_the_image_is_illegal() {
+        // spec/MEMORY.md §2, "Initial contents": as in the scratchpad, every
+        // byte read must have a value.
+        let address_space = AddressSpace::new(Rc::new([1, 2, 3, 4, 5, 6]));
+        assert_eq!(address_space.fetch(0), Ok(0x0403_0201));
+        assert_eq!(address_space.load(4, 2), Ok(0x0605));
+        assert_eq!(address_space.load(4, 4), Err(Illegal::PastImageEnd));
+        assert_eq!(address_space.load(6, 1), Err(Illegal::PastImageEnd));
+        assert_eq!(address_space.fetch(8), Err(Illegal::PastImageEnd));
     }
 
     #[test]

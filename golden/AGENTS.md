@@ -155,10 +155,11 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).
   - `src/address_space.rs`: a 4 KiB ROM at address 0, fetched from and
-    loaded; the scratchpad, whose base and size
+    loaded, which holds the program's image; the scratchpad, whose base and size
     `src/geometry.rs` defines, loaded and stored, each byte
     unwritten until a store writes it, reading an unwritten byte and
-    fetching from it illegal (`spec/MEMORY.md` §1–§2). Every other address
+    fetching from it illegal, as is reading or fetching past the image's end
+    (`spec/MEMORY.md` §1–§2). Every other address
     is unmapped. It records which pairs hold a barrier, and whose, to
     detect the illegal acts of `spec/BARRIERS.md` §2; `read` sees barrier
     words, as an observer outside the machine does, and `load` does not.

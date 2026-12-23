@@ -39,7 +39,7 @@ impl Inspector {
     }
 
     /// The word at `address`, barrier words included, or `None` if a byte of
-    /// it has not been written (spec/MEMORY.md §2, "Initial contents"), as
+    /// it has no value (spec/MEMORY.md §2, "Initial contents"), as
     /// [`ThreadInspector::xreg`] gives `None` for an unwritten register.
     ///
     /// Panics: if `address` is unaligned or unmapped.
@@ -49,7 +49,7 @@ impl Inspector {
         }
         match self.machine.address_space().read(address, 4) {
             Ok(value) => Some(value),
-            Err(Illegal::UnwrittenMemory) => None,
+            Err(Illegal::UnwrittenMemory | Illegal::PastImageEnd) => None,
             Err(e) => panic!("Error in inspector! {e:?}"),
         }
     }
