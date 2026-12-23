@@ -232,10 +232,6 @@ Notes that save time:
 - `../ss/` is **stale against the previous RTL** (it says 4 warps × 8 threads;
   `../src/params_pkg.sv` says 8 × 8). Use it as a workload corpus, not as a
   source of parameters.
-- `irom.mem` at the repository root is a checked-in assembly-test image
-  (7804 bytes), not a kernel build, and it is larger than `core_top`'s default
-  IROM (`W_IROM_ADDR = 12`, 4 KiB) even though `../tb/tb_pipeline.sv` overrides
-  it to 64 KiB. Do not treat it as a reference image.
 - When rank 1–4 and rank 5–6 disagree, the higher rank wins, and the
   disagreement is a **finding to report** (record it in
   [`FINDINGS.md`](FINDINGS.md)): the RTL has a delta to absorb, and absorbing it

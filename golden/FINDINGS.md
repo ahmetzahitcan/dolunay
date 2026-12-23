@@ -14,6 +14,8 @@ checked, so a later reader can re-verify it.
 
 Found 2026-11-06. Checked: `git ls-files`, `ss/generate.sh:22-23`,
 `asm-kernels/generate.sh:22-23`.
+**Resolved 2026-11-07:** `fa81930` stopped tracking both files, and the root
+`.gitignore` lists them.
 
 `irom.mem` and `irom.coe` are tracked, and both `generate.sh` scripts overwrite
 them in the repository root, so every kernel build shows up as a change.
@@ -127,6 +129,10 @@ directory, with `main` disassembled.
 `ss/` is to be rewritten (`AGENTS.md` §1), so this lists what the rewrite has
 to change. Under the current rules every `ss/` kernel ends as `illegal` in
 `crt0.s`, before it reaches `main`.
+**Run on the model 2026-12-23:** all seven kernels, built the same way, end as
+`illegal` at PC `0x68`, the store of `crt0.s:44` that clears `.bss`, because
+`link.ld` puts `.bss` where the model maps nothing. At a mapped address the same
+store would still be illegal, as the store conflict described next.
 
 - **Whole-warp store conflicts.** `crt0.s:32` and `crt0.s:44` copy `.data` and
   clear `.bss` with an address that depends only on the warp ID

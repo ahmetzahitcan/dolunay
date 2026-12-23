@@ -48,9 +48,15 @@ conflicts, `yield`, `wdone`, atomics and barriers, running a machine to its end,
 
 In order; each is a small step to discuss before it is coded.
 
-1. **Later, in any order:** the observation writer (`CONTRACT.md` §4);
+1. **Later, in any order:** the observation writer (`CONTRACT.md` §4), and a
+   Python helper that compares the model's observation with the RTL's;
    SoftFloat behind an interface; the output descriptor format, and the
    request to the RTL owner.
+
+**An idea for later, not decided** (maintainer, 2026-12-23): loading ELF files
+as well as flat binaries. Their symbols would give profiles (`CONTRACT.md` §1,
+G3) and reports the names of functions, but the model would need a parser, and
+what it is worth is not clear yet.
 
 A known shortcut, not part of the contract: when an instruction is illegal in
 several ways at once, the model reports one of them, and nothing checks which.
