@@ -1,6 +1,6 @@
 # Memory: the scratchpad and DMA
 
-**Status: approved 2026-12-23.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-23; amended 2026-12-24.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -40,9 +40,7 @@ ordered in [`RACES.md`](RACES.md).
   holds an address, and how many accesses an instruction's threads make to one
   bank, change only how long the instruction takes, never what it does. A
   kernel cannot observe the banking, and the model does not reproduce it
-  (`../CONTRACT.md` §2). The model *may* count bank conflicts for profiling
-  (G3), under a bank layout that is a profiling parameter, not part of the
-  spec (§5.2).
+  (`../CONTRACT.md` §2).
 - **Initial contents.** No byte of the scratchpad has a value until a store,
   an atomic access, `binit`, `bsync` or a transfer writes it. The code region
   holds the program's image, a flat binary, from its base. Main memory holds
@@ -180,10 +178,9 @@ checker ([`RACES.md`](RACES.md) §5.2) knows which waits cover it.
 Word-interleaved banks, as many as a warp has threads, serve a lockstep
 word access at consecutive addresses in one cycle; a stride that is a multiple
 of the bank count serialises it. Because banks change only timing, the bank
-layout can be chosen for the hardware without touching the spec, and the
-model can report conflicts per instruction for G3. What the hardware must
-ensure while it serialises an access, so that no valid kernel can tell, is in
-[`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5.
+layout can be chosen for the hardware without touching the spec. What the
+hardware must ensure while it serialises an access, so that no valid kernel can
+tell, is in [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5.
 
 ### 5.3 Barriers and atomics
 

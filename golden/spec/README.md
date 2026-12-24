@@ -25,8 +25,7 @@ encodings or rules:
   warp.
 - **Memory and synchronisation:** the scratchpad, DMA, barriers and their
   memory ordering, as the variant settles.
-- **Valid kernels:** what makes a kernel valid, and the output descriptor it
-  supplies.
+- **Valid kernels:** what makes a kernel valid.
 
 The spec states what software may rely on, and leaves nothing to the
 implementation's choice (`../CONTRACT.md` §1).
