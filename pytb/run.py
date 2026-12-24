@@ -44,7 +44,7 @@ VERILATOR_HOME = os.environ.get("DOLUNAY_VERILATOR")
 # Where the build trees go. They are kept outside the project, because GNU
 # Make misbehaves when the directory it builds in has a space in its path.
 BUILD_ROOT = Path(
-    os.environ.get("DOLUNAY_BUILD_DIR", Path.home() / "dolunay-sim")
+    os.environ.get("DOLUNAY_BUILD_DIR") or Path.home() / "dolunay-sim"
 ) / "pytb"
 
 # The oldest Verilator cocotb 2.x works with.
@@ -370,7 +370,8 @@ def use_virtualenv() -> None:
     virtualenv first.
     """
     python = VENV / "bin" / "python"
-    if not python.is_file():
+    # If this is that interpreter already, running it again changes nothing.
+    if not python.is_file() or Path(sys.prefix).resolve() == VENV.resolve():
         raise SystemExit(
             f"ERROR: cocotb is not installed in {VENV}.\n"
             f"       See pytb/README.md for how to set it up."
@@ -482,20 +483,21 @@ def run_testbench(
     if seed is not None:
         seed = str(seed)
 
-    results = runner.test(
-        hdl_toplevel=testbench.toplevel,
-        test_module=testbench.module,
-        build_dir=build_dir,
-        waves=args.waves,
-        seed=seed,
-        extra_env=test_environment(testbench, args),
-        verbose=args.verbose,
-    )
-
+    # An assertion in the RTL stops the simulation, which is an error for cocotb.
+    # The other testbenches should run all the same.
     try:
+        results = runner.test(
+            hdl_toplevel=testbench.toplevel,
+            test_module=testbench.module,
+            build_dir=build_dir,
+            waves=args.waves,
+            seed=seed,
+            extra_env=test_environment(testbench, args),
+            verbose=args.verbose,
+        )
         return get_results(results)
     except RuntimeError as error:
-        print(f"ERROR: {error}", file=sys.stderr)
+        print(f"ERROR: {testbench.name}: {error}", file=sys.stderr)
         return 0, 1
 
 
@@ -617,6 +619,13 @@ def parse_args(
 
 
 def main(argv: list[str]) -> int:
+    # Build trees get deleted, so they must not be where the testbenches are.
+    if PYTB_DIR.is_relative_to(BUILD_ROOT.resolve()):
+        raise SystemExit(
+            f"ERROR: the build trees would go to {BUILD_ROOT.resolve()},\n"
+            f"       where the testbenches are. Change DOLUNAY_BUILD_DIR."
+        )
+
     # The metadata is read with tomllib, which is Python 3.11 and later, and
     # cocotb is only importable with the virtualenv's interpreter. So the
     # first thing that happens is a hand over to the virtualenv.
