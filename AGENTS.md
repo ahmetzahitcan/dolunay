@@ -7,8 +7,8 @@ the code it governs.
   [`golden/CONTRACT.md`](golden/CONTRACT.md) before your first edit. The golden
   model is the reference for the machine; this repository's RTL is evidence about
   a previous variant, not a specification.
-- **Working anywhere else:** `golden/` is read-only from there. Do not change the
-  model to match RTL behaviour — report the disagreement instead.
+- **When the RTL and the model disagree,** the RTL is what changes. Never change
+  the model to match it; if the model itself looks wrong, ask the maintainer.
 - Keep build outputs, caches and simulator working directories **off** the
   OneDrive path: spaces break GNU Make, and sync daemons break relative-path
   resolution.

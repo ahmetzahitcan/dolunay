@@ -35,7 +35,7 @@ not proved.
 
 **Who rewrites a kernel in `../ss/`?** The command of step 9 has no real kernel
 to run: every old one ends as `illegal` in its start-up code
-([`FINDINGS.md`](FINDINGS.md) F8), and `../ss/` is read-only from here.
+([`FINDINGS.md`](FINDINGS.md) F8).
 
 ## What comes next
 

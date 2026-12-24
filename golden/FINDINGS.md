@@ -1,8 +1,7 @@
 # Findings outside `golden/`
 
 **Status: informative.** Problems noticed while working on the model, in files
-`golden/` must not edit (`AGENTS.md` §3). Each is something to report to the
-owner of that file, not to fix from here.
+outside `golden/`, that were not fixed at once (`AGENTS.md` §3).
 
 Append new findings at the bottom. When one is resolved, mark it
 `resolved <date>: <how>` instead of deleting it. Each entry says how it was

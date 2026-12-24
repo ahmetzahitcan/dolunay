@@ -13,8 +13,8 @@ New here? Read in this order:
 3. [`spec/`](spec/) — Dolunay's specification documents: the ISA, the
    execution model, atomic accesses, barriers, memory and DMA, and races
    between warps, approved with TBD sections.
-4. [`FINDINGS.md`](FINDINGS.md) — problems found outside `golden/`, waiting to
-   be reported.
+4. [`FINDINGS.md`](FINDINGS.md) — problems found outside `golden/`, not fixed
+   yet.
 
 ## Status
 
@@ -89,5 +89,5 @@ settles.
 
 The RTL in `../src` implements the previous variant, and **nothing in it is part
 of the contract unless `CONTRACT.md` says so**. When the model and the RTL
-disagree, `CONTRACT.md` §3 says which side is authoritative; the disagreement
-goes in [`FINDINGS.md`](FINDINGS.md), and the RTL is read-only from here.
+disagree, `CONTRACT.md` §3 says which side is authoritative. A disagreement that
+is not fixed at once goes in [`FINDINGS.md`](FINDINGS.md).

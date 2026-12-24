@@ -47,8 +47,8 @@ its content has been acted on or moved into its owning file.
 5. `../control_unit/control_unit.csv` — the RTL's decoder input; the model's
    decoder started from its decode columns (`CONTRACT.md` §3), and every other
    column **confers no requirements**
-6. `../src/`, `../tb/`, `../sim/` — the previous variant's RTL; **read-only,
-   confers no requirements**
+6. `../src/`, `../tb/`, `../sim/` — the previous variant's RTL; **confers no
+   requirements**
 
 The RTL is *not* a specification, and **nothing in it becomes part of the
 contract unless `CONTRACT.md` says so** — not its parameters, memory map,
@@ -56,7 +56,7 @@ instruction behaviour, start-up, or termination. Reading it is allowed where it
 is unavoidable (building the software, understanding a program image), but what
 you learn there is not a requirement until it is written into the contract.
 
-## 2. The five ways this work goes wrong
+## 2. The four ways this work goes wrong
 
 - **Anchoring on the previous variant.** The RTL and the previous variant's
   documents describe a machine we are replacing. Copying them produces a
@@ -69,23 +69,16 @@ you learn there is not a requirement until it is written into the contract.
   smallest choice" is still a choice. If code or text would settle something the
   contract or `spec/` leaves open or TBD, stop and report it (§5), even when the
   choice looks harmless.
-- **Helpfully fixing the neighbourhood.** Repairing the stale `../ss/`, the RTL,
-  or the CSV is out of scope and hides the drift we are trying to *measure*.
-- **Reconciling with the RTL.** Editing the RTL so a disagreement goes away, or
-  adopting an RTL behaviour because it is already there. Either way the
-  reference stops being a reference. Record the difference in
-  [`FINDINGS.md`](FINDINGS.md); the report *is* the output.
+- **Reconciling with the RTL.** Adopting an RTL behaviour because it is already
+  there. The reference then stops being a reference.
 
-## 3. Write scope
+## 3. Outside `golden/`
 
-- **Writable:** `golden/` only.
-- **Read-only:** everything else, in particular `../src/`, `../tb/`, `../sim/`,
-  `../ss/`, `../asm-kernels/`, `../control_unit/`.
-- A genuine RTL bug, a stale `../ss/`, or a CSV row that disagrees with
-  `spec/` is a finding for `FINDINGS.md`, not a fix to land from here.
-- If a task seems to require editing outside `golden/`, say so and stop.
-- Editing `../control_unit/` is RTL-side work: do it only when the maintainer
-  asks, and regenerate the RTL's outputs.
+- One task may change the model and the rest of the repository.
+- An RTL bug, a stale `../ss/`, or a CSV row that disagrees with `spec/` is
+  fixed there, not in the model. What is not fixed at once is a finding for
+  [`FINDINGS.md`](FINDINGS.md).
+- After editing `../control_unit/`, regenerate the RTL's outputs.
 - Changing `spec/` is a specification change: ask the maintainer first (§5).
 
 ## 4. Variant discipline

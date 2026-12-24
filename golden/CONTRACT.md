@@ -18,9 +18,8 @@ one exception is code that does not yet implement something this file or
 [`spec/`](spec/) requires: that is unfinished work, not a disagreement. Code that
 settles something this file or `spec/` leaves open or TBD *is* a disagreement,
 and must be reported, even when the choice looks harmless. The RTL is not part
-of that loop. While working under `golden/` the RTL is
-**read-only**, and a difference between the model and the RTL is a *finding to
-report*, never something to reconcile by editing either side from here.
+of that loop: where it differs from the model, the RTL is what changes, never
+the model to match it.
 
 ---
 
@@ -204,7 +203,7 @@ The model may read anything in the repository. Only these are authoritative:
 | 3 | `../ss/`, `../asm-kernels/` | the previous variant's software contract and workloads, to be rewritten | **corpus, not truth** |
 | 4 | anything generated from rank 2 (none yet) | derived data | **derived — regenerate, never edit** |
 | 5 | `../control_unit/control_unit.csv` | the RTL's decoder input, and the source of **the model's decode patterns** | **only the decode patterns count; every other column is evidence only** |
-| 6 | `../src/`, `../tb/`, `../sim/` | how the previous variant was built and driven | **read-only; confers no requirements** |
+| 6 | `../src/`, `../tb/`, `../sim/` | how the previous variant was built and driven | **confers no requirements** |
 
 Notes that save time:
 
@@ -222,19 +221,15 @@ Notes that save time:
 - The CSV's rows for custom instructions are the previous variant's encodings.
   Until `spec/` specifies an instruction, its row is a placeholder, and the
   model labels it as one.
-- The CSV's generator is `../control_unit/generate.py` (single file);
-  `../control_unit/cugen/` is empty, and the `csv_parser.py` / `model.py` /
-  `sv_emitter.py` names quoted in the previous design documents do not exist. A
-  row whose name starts with `'` is commented out; a row starting with `~`
-  declares enum values but emits no decode case.
-- `../ss/` is **stale against the previous RTL** (it says 4 warps × 8 threads;
-  `../src/params_pkg.sv` says 8 × 8). Use it as a workload corpus, not as a
-  source of parameters.
-- When rank 1–4 and rank 5–6 disagree, the higher rank wins, and the
-  disagreement is a **finding to report** (record it in
-  [`FINDINGS.md`](FINDINGS.md)): the RTL has a delta to absorb, and absorbing it
-  is not `golden/` work. Never resolve a disagreement by editing `../src`,
-  `../tb/`, `../ss/`, `../asm-kernels/` or the CSV.
+- The CSV's generator is `../control_unit/generate.py`. A row whose name starts
+  with `'` is commented out; a row starting with `~` declares enum values but
+  emits no decode case.
+- `../ss/` is **stale**: it says 4 warps × 8 threads, which is not what
+  `../src/params_pkg.sv` says. Use it as a workload corpus, not as a source of
+  parameters.
+- When rank 1–4 and rank 5–6 disagree, the higher rank wins, and the lower one
+  is what gets fixed. A disagreement that is not fixed at once goes in
+  [`FINDINGS.md`](FINDINGS.md).
 
 ---
 
