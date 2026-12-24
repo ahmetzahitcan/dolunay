@@ -247,6 +247,11 @@ enum Control {
 }
 
 impl Step {
+    /// The effects on each thread of the active path, by thread ID.
+    pub fn effects(&self) -> &[(usize, Vec<Effect>)] {
+        &self.effects
+    }
+
     /// Every access the instruction makes to memory (spec/RACES.md §2).
     pub fn accesses(&self) -> &[Access] {
         &self.accesses

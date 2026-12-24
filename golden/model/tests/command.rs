@@ -30,13 +30,15 @@ fn the_exit_status_says_how_the_run_ended() {
     ] {
         let (code, observation) = dolunay(&[image(name, words).to_str().unwrap(), "10"]);
         assert_eq!(code, Some(status), "{name}");
-        assert!(observation.contains(&format!("\ntermination   {termination}\n")), "{name}: {observation}");
+        assert!(observation.contains(&format!("\"termination\":\"{termination}\"")), "{name}: {observation}");
     }
 
     let wdone = image("wdone.bin", &[WDONE]);
     let too_large = image("too-large.bin", &[WDONE; 100_000]);
     let (wdone, too_large) = (wdone.to_str().unwrap(), too_large.to_str().unwrap());
-    for arguments in [&[wdone][..], &[wdone, "ten"], &["no-such-file.bin", "10"], &[too_large, "10"]] {
+    for arguments in [
+        &[wdone][..], &[wdone, "ten"], &["no-such-file.bin", "10"], &[too_large, "10"], &[wdone, "10", "--all"],
+    ] {
         assert_eq!(dolunay(arguments), (Some(2), String::new()), "{arguments:?}");
     }
 }

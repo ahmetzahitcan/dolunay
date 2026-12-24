@@ -23,7 +23,7 @@ New here? Read in this order:
 | Machine modelled | the **next** variant: threads in lockstep per path, the PC rule, whole-warp finishing, scratchpad + DMA, barriers in memory |
 | Specification | RISC-V standard + [`spec/`](spec/): the ISA, the execution model, atomic accesses, barriers, memory and DMA, and races between warps, approved; the timing CSRs, the warp-level data instructions and the memory map are TBD |
 | Design | the model executes the spec literally; a program of its own, in Rust |
-| Code | **a skeleton** — the Rust package in `model/`, linked against Berkeley SoftFloat: the decoder; the RV32I and F semantics; a machine of warps stepped one instruction of the active path at a time; branches and `jalr` splitting the active path by next PC; `lw`, `flw`, `lb`, `lbu`, `lh`, `lhu`, `sb`, `sh`, `sw`, and `fsw`, atomic per instruction, with store conflicts illegal; a scratchpad at a placeholder base and size, reading an unwritten byte or fetching from it illegal; reads of unwritten registers illegal; the CSRs and the Zicsr instructions; `yield` and `wdone`; warps taking turns in order of ID, skipping a finished warp, as the model's own choice of interleaving; a run to its end, with an instruction budget per warp, under any schedule; the warp-level atomics and `xrank`; barriers (`binit`, `bsync`); signals (`sig`, `wait`), with a count per ID that does not wrap, and the deadlock of every warp waiting illegal; read-only inspectors over a machine; the observation of a run, which the command `dolunay` prints; races between the accesses of different warps illegal, ordered by signals, and broken splits of signals illegal; `fence` does nothing; the timing CSRs are `todo!()`, TBD in the spec |
+| Code | **a skeleton** — the Rust package in `model/`, linked against Berkeley SoftFloat: the decoder; the RV32I and F semantics; a machine of warps stepped one instruction of the active path at a time; branches and `jalr` splitting the active path by next PC; `lw`, `flw`, `lb`, `lbu`, `lh`, `lhu`, `sb`, `sh`, `sw`, and `fsw`, atomic per instruction, with store conflicts illegal; a scratchpad at a placeholder base and size, reading an unwritten byte or fetching from it illegal; reads of unwritten registers illegal; the CSRs and the Zicsr instructions; `yield` and `wdone`; warps taking turns in order of ID, skipping a finished warp, as the model's own choice of interleaving; a run to its end, with an instruction budget per warp, under any schedule; the warp-level atomics and `xrank`; barriers (`binit`, `bsync`); signals (`sig`, `wait`), with a count per ID that does not wrap, and the deadlock of every warp waiting illegal; read-only inspectors over a machine; the observation of a run, which the command `dolunay` prints as JSON and `python/golden.py` returns parsed; races between the accesses of different warps illegal, ordered by signals, and broken splits of signals illegal; `fence` does nothing; the timing CSRs are `todo!()`, TBD in the spec |
 | Memory | a 4 KiB ROM at address 0, which holds the program's image, and the scratchpad at a placeholder base and size; no main memory or DMA yet |
 | Kernel build | the previous variant's kernels, to be rewritten; the build scripts call `riscv32-unknown-elf-*`, and each machine supplies shims (`CONTRACT.md` §5) |
 | Geometry | 32 threads per warp (`CONTRACT.md` §2); warps per machine **undecided** — defined in one place (`model/src/geometry.rs`), assumed nowhere else; warps per machine and the initial PC are placeholders there |
@@ -46,6 +46,20 @@ ended as `illegal` or `timeout`, and 2 if it could not run. The kernels in
 `../ss/` need rewriting first: each ends as `illegal` in its start-up code
 ([`FINDINGS.md`](FINDINGS.md) F8).
 
+[`python/golden.py`](python/golden.py) does the same from Python, and builds the
+model first if its code changed:
+
+```python
+run = golden.run(Path("kernel.bin").read_bytes(), 100_000, instructions=True)
+run["termination"]            # "all-wdone"
+run["registers"][3][5]["x7"]  # x7 of thread 5 of warp 3, when the run ended
+run["instructions"][3][0]     # the first instruction of warp 3, and what it wrote
+```
+
+Without `instructions=True`, or `--instructions` on the command line, the
+observation leaves out the instructions, which are long. To test `golden.py`,
+run `python3 -m unittest` in `python/`.
+
 The tests check that SoftFloat is linked with its RISC-V specialization and
 keeps its state per host thread, the floating-point and integer semantics, that
 the decoder handles a few hand-encoded words, a thread's registers and flags,
@@ -57,9 +71,8 @@ observation, and the command's exit status.
 
 In order; each is a small step to discuss before it is coded.
 
-1. **Later, in any order:** a Python helper that compares the model's
-   observation with the RTL's (`CONTRACT.md` §4); SoftFloat behind an
-   interface; the output descriptor format, and the request to the RTL owner.
+1. **Later, in any order:** SoftFloat behind an interface; the output
+   descriptor format.
 
 **An idea for later, not decided** (maintainer, 2026-12-23): loading ELF files
 as well as flat binaries. Their symbols would give profiles (`CONTRACT.md` §1,

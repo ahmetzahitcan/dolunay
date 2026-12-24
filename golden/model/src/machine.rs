@@ -99,6 +99,20 @@ impl Machine {
         })
     }
 
+    /// Runs as [`Machine::run`] does, and shows `record` each instruction once
+    /// it is executed, with its warp as it is then. An illegal instruction is
+    /// refused, not executed.
+    pub(crate) fn run_recorded(
+        self, schedule: &mut impl Schedule, mut record: impl FnMut(&Step, &Warp),
+    ) -> (Outcome, Inspector) {
+        self.run_turns(schedule, |machine, warp_id| {
+            let step = machine.eval(warp_id)?;
+            machine.commit(warp_id, step.clone());
+            record(&step, &machine.warps[warp_id]);
+            Ok(())
+        })
+    }
+
     fn run_turns(
         mut self, schedule: &mut impl Schedule, mut turn: impl FnMut(&mut Self, usize) -> Result<(), Outcome>,
     ) -> (Outcome, Inspector) {
@@ -148,6 +162,14 @@ impl Machine {
     /// Executes one instruction of warp `warp_id`. An illegal one changes
     /// nothing, and is returned as the `Outcome::Illegal` that ends the run.
     fn turn(&mut self, warp_id: usize) -> Result<(), Outcome> {
+        let step = self.eval(warp_id)?;
+        self.commit(warp_id, step);
+        Ok(())
+    }
+
+    /// Computes what the next instruction of warp `warp_id` does, without
+    /// changing anything.
+    fn eval(&self, warp_id: usize) -> Result<Step, Outcome> {
         let warp = &self.warps[warp_id];
         let illegal = |violation, with| {
             let path = warp.active_path();
@@ -158,11 +180,15 @@ impl Machine {
             return Err(illegal(Illegal::EveryWarpWaiting.into(), vec![]));
         }
         self.races.check(warp_id, &step).map_err(|(violation, with)| illegal(violation, with))?;
+        Ok(step)
+    }
 
+    /// Applies `step`, which [`Machine::eval`] must have computed for warp
+    /// `warp_id` from the machine as it is now.
+    fn commit(&mut self, warp_id: usize, step: Step) {
         self.races.record(warp_id, &step);
         self.warps[warp_id].commit(step, &mut self.address_space, &mut self.signals);
         self.budgets[warp_id] -= 1;
-        Ok(())
     }
 
     /// Gives every warp that can run one turn, in order of ID, and stops at

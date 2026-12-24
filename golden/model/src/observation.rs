@@ -1,93 +1,152 @@
-//! The observation of a run (CONTRACT.md §4): how it ended, and the whole state
-//! it ended in, as text that is easy to read and simple to parse. The model and
-//! the RTL are compared through it alone.
+//! The observation of a run (CONTRACT.md §4): how it ended, the whole state it
+//! ended in and, if asked for, what each instruction wrote, as JSON.
+
+use std::{fmt::Display, iter::once};
 
 use crate::{
     geometry::{SCRATCHPAD_BASE, SCRATCHPAD_SIZE, SIGNALS_PER_MACHINE, THREADS_PER_WARP, WARPS_PER_MACHINE},
-    inspector::{Inspector, ThreadInspector}, machine::Outcome, races::{Earlier, Shared},
+    inspector::{Inspector, ThreadInspector}, machine::{Machine, Outcome}, races::{Earlier, Shared},
+    schedule::RoundRobin, thread::Effect, warp::{Step, Warp},
 };
 
-/// How many bytes a `spad` line shows, from an address that is a multiple of it.
-const SPAD_LINE: u32 = 16;
+/// How many bytes a `spad` entry shows, from an address that is a multiple of it.
+const SPAD_ENTRY: u32 = 16;
 const _: () = assert!(
-    SCRATCHPAD_BASE.is_multiple_of(SPAD_LINE) && (SCRATCHPAD_SIZE as u32).is_multiple_of(SPAD_LINE),
-    "the scratchpad is whole `spad` lines",
+    SCRATCHPAD_BASE.is_multiple_of(SPAD_ENTRY) && (SCRATCHPAD_SIZE as u32).is_multiple_of(SPAD_ENTRY),
+    "the scratchpad is whole `spad` entries",
 );
 
-/// The observation of a run that ended as `outcome`, in the state `end`.
-pub fn observation(outcome: &Outcome, end: &Inspector) -> String {
-    let mut lines = vec![
-        "# dolunay-observation v0".to_string(),
-        format!("geometry      {WARPS_PER_MACHINE}x{THREADS_PER_WARP}"),
-    ];
-    lines.extend(termination_lines(outcome));
-    lines.extend((0..SIGNALS_PER_MACHINE).map(|id| format!("signal {id} count={:#x}", end.signal_count(id))));
-    lines.extend(end.warps().flat_map(|warp| warp.threads()).map(thread_line));
-    let scratchpad = SCRATCHPAD_BASE..SCRATCHPAD_BASE + SCRATCHPAD_SIZE as u32;
-    lines.extend(scratchpad.step_by(SPAD_LINE as usize).filter_map(|address| spad_line(end, address)));
-    lines.join("\n") + "\n"
+/// Executes `machine` in the reference run (spec/RACES.md §5.2), and returns
+/// how it ended and its observation, which has `instructions` only if
+/// `with_instructions`: they are long.
+pub fn observe(machine: Machine, with_instructions: bool) -> (Outcome, String) {
+    let schedule = &mut RoundRobin::new();
+    let mut instructions = vec![Vec::new(); WARPS_PER_MACHINE];
+    let (outcome, end) = if with_instructions {
+        machine.run_recorded(schedule, |step, warp| instructions[warp.warp_id].push(instruction_entry(step, warp)))
+    } else {
+        machine.run(schedule)
+    };
+
+    let counts = (0..SIGNALS_PER_MACHINE).map(|id| end.signal_count(id));
+    let registers = end.warps().map(|warp| lines(warp.threads().map(registers_entry)));
+    let scratchpad = (SCRATCHPAD_BASE..SCRATCHPAD_BASE + SCRATCHPAD_SIZE as u32).step_by(SPAD_ENTRY as usize);
+    let mut fields = termination_fields(&outcome);
+    fields.push(field("signals", list(counts)));
+    fields.push(field("registers", list(registers)));
+    fields.push(field("spad", lines(scratchpad.filter_map(|address| spad_entry(&end, address)))));
+    if with_instructions {
+        fields.push(field("instructions", list(instructions.into_iter().map(lines))));
+    }
+    (outcome, format!("{{\n{}\n}}\n", fields.join(",\n")))
 }
 
 /// How the run ended and, if it was illegal, the instruction that was and the
 /// earlier ones it broke the rule together with.
-fn termination_lines(outcome: &Outcome) -> Vec<String> {
+fn termination_fields(outcome: &Outcome) -> Vec<String> {
     match outcome {
-        Outcome::AllWdone => vec!["termination   all-wdone".to_string()],
-        Outcome::Timeout => vec!["termination   timeout".to_string()],
+        Outcome::AllWdone => vec![field("termination", string("all-wdone"))],
+        Outcome::Timeout => vec![field("termination", string("timeout"))],
         Outcome::Illegal { warp_id, threads, pc, violation, with } => {
-            let thread = violation.culprit.map_or(String::new(), |t| format!(" thread={t}"));
-            let rule = violation.rule;
-            let mut lines = vec![
-                "termination   illegal".to_string(),
-                format!("illegal       warp={warp_id} threads={threads:#x} pc={pc:#x}{thread} rule={rule}"),
-            ];
-            lines.extend(with.iter().map(|Earlier { warp_id, threads, pc, on }| {
-                let on = match on {
-                    Shared::Word(address) => format!("word={address:#x}"),
-                    Shared::Signal(id) => format!("signal={id}"),
-                };
-                format!("with          warp={warp_id} threads={threads:#x} pc={pc:#x} {on}")
-            }));
-            lines
+            let mut illegal = vec![field("warp", warp_id), field("threads", list(ids(*threads))), field("pc", pc)];
+            illegal.extend(violation.culprit.map(|t| field("thread", t)));
+            illegal.push(field("rule", string(violation.rule)));
+            if !with.is_empty() {
+                illegal.push(field("with", lines(with.iter().map(earlier_entry))));
+            }
+            vec![field("termination", string("illegal")), field("illegal", object(illegal))]
         }
     }
 }
 
+fn earlier_entry(Earlier { warp_id, threads, pc, on }: &Earlier) -> String {
+    let on = match on {
+        Shared::Word(address) => field("word", address),
+        Shared::Signal(id) => field("signal", id),
+    };
+    object([field("warp", warp_id), field("threads", list(ids(*threads))), field("pc", pc), on])
+}
+
 /// The thread's PC, and what it has written of `fflags` and its registers. x0
 /// is always zero, so it is not shown.
-fn thread_line(thread: ThreadInspector) -> String {
-    let fflags = thread.fflags().map(|value| ("fflags".to_string(), value as u32));
-    let xregs = (1..32).filter_map(|r| Some((format!("x{r}"), thread.xreg(r)?)));
-    let fregs = (0..32).filter_map(|r| Some((format!("f{r}"), thread.freg(r)?)));
-
-    let mut line = format!("thread {}.{} pc={:#x}", thread.warp_id(), thread.thread_id(), thread.pc());
-    for (name, value) in fflags.into_iter().chain(xregs).chain(fregs) {
-        line += &format!(" {name}={value:#x}");
-    }
-    line
+fn registers_entry(thread: ThreadInspector) -> String {
+    let fflags = thread.fflags().map(|value| field("fflags", value));
+    let xregs = (1..32).filter_map(|r| Some(field(format!("x{r}"), thread.xreg(r)?)));
+    let fregs = (0..32).filter_map(|r| Some(field(format!("f{r}"), thread.freg(r)?)));
+    object(once(field("pc", thread.pc())).chain(fflags).chain(xregs).chain(fregs))
 }
 
 /// The bytes from `address` on, or `None` if nothing has written any of them.
-fn spad_line(end: &Inspector, address: u32) -> Option<String> {
-    let bytes: Vec<Option<u8>> = (address..address + SPAD_LINE).map(|a| end.load_byte(a)).collect();
+fn spad_entry(end: &Inspector, address: u32) -> Option<String> {
+    let bytes: Vec<Option<u8>> = (address..address + SPAD_ENTRY).map(|a| end.load_byte(a)).collect();
     if bytes.iter().all(Option::is_none) {
         return None;
     }
-    let mut line = format!("spad          {address:#x} :");
-    for byte in bytes {
-        line += &byte.map_or(" --".to_string(), |b| format!(" {b:02x}"));
+    let bytes = bytes.iter().map(|byte| byte.map_or("null".to_string(), |b| b.to_string()));
+    Some(object([field("address", address), field("bytes", list(bytes))]))
+}
+
+/// The instruction that `warp` has just executed as `step`: the threads that
+/// executed it, and the new value on each of them of each register it wrote.
+fn instruction_entry(step: &Step, warp: &Warp) -> String {
+    let mut fields = vec![field("pc", step.pc()), field("threads", list(ids(step.threads())))];
+    let effects = step.effects();
+    // Which registers an instruction writes is the same for all its threads.
+    for (n, effect) in effects.first().map_or(&[][..], |(_, of_one_thread)| of_one_thread).iter().enumerate() {
+        let register = match effect {
+            Effect::WriteX { rd: 0, .. } => continue,
+            Effect::WriteX { rd, .. } => format!("x{rd}"),
+            Effect::WriteF { rd, .. } => format!("f{rd}"),
+            Effect::AccumulateFflags { .. } | Effect::WriteFflags { .. } => "fflags".to_string(),
+        };
+        let values = effects.iter().map(|(thread_id, of_thread)| match of_thread[n] {
+            Effect::WriteX { value, .. } | Effect::WriteF { value, .. } => value,
+            // Not the flags that the instruction raised, but what they made of `fflags`.
+            Effect::AccumulateFflags { .. } | Effect::WriteFflags { .. } => {
+                warp.thread(*thread_id).fflags().expect("the instruction wrote it") as u32
+            }
+        });
+        fields.push(field(register, list(values)));
     }
-    Some(line)
+    object(fields)
+}
+
+/// The IDs of the threads in the mask `threads`, bit t for thread t.
+fn ids(threads: u32) -> impl Iterator<Item = usize> {
+    (0..THREADS_PER_WARP).filter(move |t| threads >> t & 1 != 0)
+}
+
+/// A JSON string. Nothing in an observation needs escaping.
+fn string(text: impl Display) -> String {
+    format!("\"{text}\"")
+}
+
+/// A field of a JSON object.
+fn field(name: impl Display, value: impl Display) -> String {
+    format!("\"{name}\":{value}")
+}
+
+fn object(fields: impl IntoIterator<Item = String>) -> String {
+    format!("{{{}}}", Vec::from_iter(fields).join(","))
+}
+
+/// A JSON list on one line.
+fn list(items: impl IntoIterator<Item = impl Display>) -> String {
+    let items: Vec<String> = items.into_iter().map(|item| item.to_string()).collect();
+    format!("[{}]", items.join(","))
+}
+
+/// A JSON list with a line for each item.
+fn lines(items: impl IntoIterator<Item = String>) -> String {
+    let items = Vec::from_iter(items);
+    if items.is_empty() { "[]".to_string() } else { format!("[\n{}\n]", items.join(",\n")) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::illegal::Illegal;
-    use crate::machine::Machine;
-    use crate::schedule::RoundRobin;
-    use crate::test_code::{rom_of, sig};
-    use crate::thread::Effect;
+    use crate::test_code::{addi, bne, rom_of, sig, CSRR_X6_XTHRID};
 
     const LAST_WARP: usize = WARPS_PER_MACHINE - 1;
     const LAST_THREAD: usize = THREADS_PER_WARP - 1;
@@ -108,51 +167,71 @@ mod tests {
             Effect::WriteX { rd: 1, value: 0 },
             Effect::WriteFflags { value: 0x10 },
         ]);
-        let (outcome, end) = machine.run(&mut RoundRobin::new());
-        let text = observation(&outcome, &end);
+        let (_, text) = observe(machine, false);
 
-        let mut expected = vec![
-            "# dolunay-observation v0".to_string(),
-            format!("geometry      {WARPS_PER_MACHINE}x{THREADS_PER_WARP}"),
-            "termination   timeout".to_string(),
+        let mut signals = [0; SIGNALS_PER_MACHINE];
+        signals[5] = WARPS_PER_MACHINE;
+        let mut threads = [[r#"{"pc":8,"x20":5}"#; THREADS_PER_WARP]; WARPS_PER_MACHINE];
+        threads[LAST_WARP][LAST_THREAD] =
+            r#"{"pc":8,"fflags":16,"x1":0,"x20":5,"x31":48879,"f0":1065353216,"f31":2147483648}"#;
+        let expected = [
+            "{".to_string(),
+            r#""termination":"timeout","#.to_string(),
+            format!(r#""signals":{},"#, format!("{signals:?}").replace(' ', "")),
+            format!(r#""registers":[[{}]],"#, threads.map(|warp| format!("\n{}\n", warp.join(",\n"))).join("],[")),
+            r#""spad":["#.to_string(),
+            format!(
+                r#"{{"address":{},"bytes":[null,11{}]}}"#, SCRATCHPAD_BASE + 0x20, ",null".repeat(14),
+            ),
+            "]\n}\n".to_string(),
         ];
-        for id in 0..SIGNALS_PER_MACHINE {
-            expected.push(format!("signal {id} count={:#x}", if id == 5 { WARPS_PER_MACHINE } else { 0 }));
-        }
-        for warp in 0..WARPS_PER_MACHINE {
-            for thread in 0..THREADS_PER_WARP {
-                expected.push(format!("thread {warp}.{thread} pc=0x8 x20=0x5"));
-            }
-        }
-        expected.pop();
-        expected.push(format!(
-            "thread {LAST_WARP}.{LAST_THREAD} pc=0x8 fflags=0x10 x1=0x0 x20=0x5 x31=0xbeef f0=0x3f800000 f31=0x80000000"
-        ));
-        let address = SCRATCHPAD_BASE + 0x20;
-        expected.push(format!("spad          {address:#x} : -- 0b -- -- -- -- -- -- -- -- -- -- -- -- -- --"));
-        for (line, expected) in text.lines().zip(&expected) {
-            assert_eq!(line, expected);
-        }
-        assert_eq!(text.lines().count(), expected.len());
+        assert_eq!(text, expected.join("\n"));
+    }
+
+    #[test]
+    fn an_instruction_is_shown_with_what_it_wrote_on_the_threads_that_executed_it() {
+        const CSRRWI_X0_FFLAGS_1: u32 = 0x0010_D073;
+        const FMV_W_X_F1_X0: u32 = 0xF000_00D3;
+        const FDIV_S_F2_F1_F1: u32 = 0x1810_8153; // 0/0: invalid, 0x10, and the canonical NaN
+        const ILLEGAL: u32 = 0;
+        let program = [
+            CSRRWI_X0_FFLAGS_1, FMV_W_X_F1_X0, FDIV_S_F2_F1_F1, CSRR_X6_XTHRID,
+            bne(6, 0, 8), // all but thread 0 skip the next instruction
+            addi(5, 0, 7), ILLEGAL,
+        ];
+        let (_, text) = observe(Machine::new(rom_of(&program), 100), true);
+
+        let everyone = list(0..THREADS_PER_WARP);
+        let each = |value: u32| list([value; THREADS_PER_WARP]);
+        let warp = lines([
+            format!(r#"{{"pc":0,"threads":{everyone},"fflags":{}}}"#, each(1)),
+            format!(r#"{{"pc":4,"threads":{everyone},"f1":{}}}"#, each(0)),
+            format!(r#"{{"pc":8,"threads":{everyone},"f2":{},"fflags":{}}}"#, each(0x7FC0_0000), each(0x11)),
+            format!(r#"{{"pc":12,"threads":{everyone},"x6":{everyone}}}"#),
+            format!(r#"{{"pc":16,"threads":{everyone}}}"#),
+            r#"{"pc":20,"threads":[0],"x5":[7]}"#.to_string(),
+        ]);
+        let (_, instructions) = text.split_once("\"instructions\":").unwrap();
+        assert_eq!(instructions, format!("{}\n}}\n", list(vec![warp; WARPS_PER_MACHINE])));
     }
 
     #[test]
     fn an_illegal_act_is_shown_with_the_instructions_it_is_about() {
         let earlier = |warp_id, on| Earlier { warp_id, threads: 0x1, pc: 0xC, on };
-        let lines = |violation, with| {
-            termination_lines(&Outcome::Illegal { warp_id: 3, threads: 0xFF, pc: 0x10, violation, with })
+        let fields = |violation, with| {
+            termination_fields(&Outcome::Illegal { warp_id: 3, threads: 0x7, pc: 0x10, violation, with })
         };
-        assert_eq!(lines(Illegal::Race.with_culprit(2), vec![earlier(0, Shared::Word(0x1000_0000))]), [
-            "termination   illegal",
-            "illegal       warp=3 threads=0xff pc=0x10 thread=2 rule=race",
-            "with          warp=0 threads=0x1 pc=0xc word=0x10000000",
+        assert_eq!(fields(Illegal::Race.with_culprit(2), vec![earlier(0, Shared::Word(0x1000_0000))]), [
+            r#""termination":"illegal""#,
+            concat!(r#""illegal":{"warp":3,"threads":[0,1,2],"pc":16,"thread":2,"rule":"race","with":["#, "\n",
+                    r#"{"warp":0,"threads":[0],"pc":12,"word":268435456}"#, "\n]}"),
         ]);
         let sigs = vec![earlier(0, Shared::Signal(5)), earlier(1, Shared::Signal(5))];
-        assert_eq!(lines(Illegal::BrokenSplit.into(), sigs), [
-            "termination   illegal",
-            "illegal       warp=3 threads=0xff pc=0x10 rule=broken-split",
-            "with          warp=0 threads=0x1 pc=0xc signal=5",
-            "with          warp=1 threads=0x1 pc=0xc signal=5",
+        assert_eq!(fields(Illegal::BrokenSplit.into(), sigs), [
+            r#""termination":"illegal""#,
+            concat!(r#""illegal":{"warp":3,"threads":[0,1,2],"pc":16,"rule":"broken-split","with":["#, "\n",
+                    r#"{"warp":0,"threads":[0],"pc":12,"signal":5},"#, "\n",
+                    r#"{"warp":1,"threads":[0],"pc":12,"signal":5}"#, "\n]}"),
         ]);
     }
 }

@@ -33,7 +33,7 @@ order:
 | # | Job | What "correct" means |
 |---|-----|----------------------|
 | G1 | Verify the kernels | A kernel is valid: it does nothing illegal. One run checks that for its input, in every interleaving of the warps (`spec/RACES.md` §5.2). Whether it computes the right result is not the model's job. |
-| G2 | Verify the machine | The RTL executes what the spec says. Checked by running a kernel on both and comparing their observations (§4). |
+| G2 | Verify the machine | The RTL executes what the spec says. Checked by running a valid kernel on both and comparing them (guarantee 3). |
 
 How it is built: the model executes the spec literally, one step of the active
 path at a time. It is a program of its own, written in Rust; the code is
@@ -78,8 +78,10 @@ instruction is atomic to every observer outside the warp (§2).
    kernel whose paths hand off through `yield` must complete; it would
    deadlock only under a model that does not honour `yield`, so such kernels
    test the model's scheduling.
-3. **The observation is the interface.** Model and RTL are compared only through
-   the format in §4.
+3. **Only architectural state is compared.** Model and RTL are compared on what
+   each instruction of a warp writes to registers and `fflags`, in the warp
+   program order, and on the state when the run ends (§4). Cycles and the order
+   of the warps are not compared.
 
 ---
 
@@ -236,74 +238,81 @@ Notes that save time:
 
 ---
 
-## 4. The model/RTL interface: the observation
+## 4. The observation
 
-This is the only contract between the two implementations, so it is worth
-freezing early and versioning. **v0 draft; expected to be revised.** What must
-not change are its invariants:
+What the model's command prints about a run: how it ended, and the state it
+left behind. It is one JSON value, so that a program needs no parser of its own
+to read it. Its fields may still change. What must not change are its
+invariants:
 
 - deterministic ordering (sort every collection; never emit hash order),
 - no timestamps, no absolute paths, no host-dependent values,
-- canonical hex, little-endian byte order for memory dumps,
-- every field named, so a diff is meaningful without a decoder.
-
-### Observation
+- every number is an unsigned integer, and a float is shown as its 32 bits,
+- what was never written has no value, and none is shown,
+- a line for each instruction, thread and `spad` entry, so a diff is meaningful.
 
 ```
-# dolunay-observation v0
-geometry      <warps>x<threads>
-termination   all-wdone | timeout | illegal
-illegal       warp=<w> threads=0x<mask> pc=0x<hex> [thread=<t>] rule=<name>
-with          warp=<w> threads=0x<mask> pc=0x<hex> word=0x<addr> | signal=<s>
-signal <s> count=0x<hex>
-thread <w>.<t> pc=0x<hex> [fflags=0x<hex>] [x<n>=0x<hex> ...] [f<n>=0x<hex> ...]
-spad          0x<addr> : <16 bytes>
+{
+  "termination": "all-wdone" | "timeout" | "illegal",
+  "illegal": {"warp": <w>, "threads": [<t>, ...], "pc": <n>, "thread": <t>,
+              "rule": "<name>", "with": [<earlier>, ...]},
+  "signals": [<n>, ...],
+  "registers": [[{"pc": <n>, "fflags": <n>, "x1": <n>, ..., "f31": <n>}, ...], ...],
+  "spad": [{"address": <n>, "bytes": [<n> | null, ...]}, ...],
+  "instructions": [[{"pc": <n>, "threads": [<t>, ...], "x5": [<n>, ...]}, ...], ...]
+}
+
+<earlier>: {"warp": <w>, "threads": [<t>, ...], "pc": <n>, "word": <n>}
+       or: {"warp": <w>, "threads": [<t>, ...], "pc": <n>, "signal": <s>}
 ```
 
-A line is words separated by spaces, however many, and its first word says what
-the line is. `0x` is followed by lowercase hex without leading zeros; IDs and
-register numbers are decimal. There is one `signal` line per signal and one
-`thread` line per thread, in order of ID.
+`signals` has the count of each signal, in order of ID. `registers` has a list
+for each warp, with an entry for each thread, in order of ID. An entry leaves
+out `fflags` and every register the thread has not written. A `spad` entry has
+16 bytes, with `null` for one never written; an entry of nothing but `null` is
+left out.
 
-What was never written has no value, and none is shown. A `thread` line leaves
-out `fflags` and every register the thread has not written. A `spad` line has
-16 bytes, two hex digits each, or `--` for one never written; a line of nothing
-but `--` is left out.
+`instructions` is there only if the command is asked for it, because it is
+long. It has a list for each warp: every instruction the warp executed, in the
+warp program order. An entry gives the PC, the threads that executed the
+instruction, and each register it wrote, `fflags` included, with the new value
+on each of those threads, in the same order. What it stored is not shown:
+memory is compared when the run ends. An illegal instruction is not in the
+list, because it has no effect (§1, guarantee 2).
 
-The paths of a warp need no line: after `all-wdone`, each warp is one path.
+The paths of a warp need no entry: after `all-wdone`, each warp is one path.
 
-The `illegal` line appears only with `termination illegal`. A deadlock is
-reported on it like any other illegal act, at the instruction that completes
-it; the `thread` lines give each thread's PC, which shows where the other
-warps wait. `fflags` is
-per-thread state. Barrier state is in memory, so the `spad` lines show it
+`illegal` is there only if the run ended as `illegal`. A deadlock is reported
+in it like any other illegal act, at the instruction that completes it;
+`registers` gives each thread's PC, which shows where the other warps wait.
+`fflags` is per-thread state. Barrier state is in memory, so `spad` shows it
 (`spec/BARRIERS.md`).
 
-`threads` is every thread of the active path that executed the illegal
+In `illegal`, `threads` is every thread of the active path that executed the
 instruction, and `pc` its PC. `rule` is the model's name for the rule broken,
 such as `store-conflict`. `thread` is the first offender: the lowest-ID
 thread that breaks a rule by its own registers, its own ID or the memory it
-accesses, and the line gives the rule that thread broke. For a store conflict,
+accesses, and `rule` is the one that thread broke. For a store conflict,
 it is the lowest-ID thread whose store overlaps the store of a thread with a
 lower ID. `thread` is absent when no single thread is at fault: the instruction
 is illegal whichever thread executes it, its operands differ between threads
 where they must be the same, or the act is the path's as a whole.
 
-When an instruction breaks more than one rule, the `illegal` line reports one
-of them, and `thread`, if present, is the first offender of that rule. Which
+When an instruction breaks more than one rule, `illegal` reports one of
+them, and `thread`, if present, is the first offender of that rule. Which
 rule is reported is not specified.
 
-A `with` line names an earlier instruction that the illegal one breaks a rule
-together with. It appears only for the two rules between warps
-(`spec/RACES.md` §4), directly after the `illegal` line, which names the
-instruction the model refused. Neither line says which warp is wrong.
+`with` names the earlier instructions that the illegal one breaks a rule
+together with. It is there only for the two rules between warps
+(`spec/RACES.md` §4). `illegal` names the instruction the model refused;
+neither says which warp is wrong.
 
-For a **race** there is one `with` line. `word` is the address of the lowest
+For a **race**, `with` has one entry. `word` is the address of the lowest
 word on which the access of `thread` races, or the path's access if `thread` is
-absent. The line names the latest access in the run to that word that races
+absent. The entry names the latest access in the run to that word that races
 with it. Its `threads` are the threads whose access touches the word.
 
-For a **broken split** of signal `signal` there are two `with` lines, and
+For a **broken split** of signal `signal`, `with` has two entries, and
 `threads` is every thread of the active path that executed the instruction. If
 a `sig` is refused, they name the lowest-numbered of the first *t* `sig`s that
 does not happen before it, then the `wait` that made the split: the one with
@@ -313,15 +322,16 @@ lowest-numbered later one that breaks the rule, preceded by the lowest-numbered
 of the first *t* that does not happen before it.
 
 The model and the RTL (G2) must agree **bitwise** on the whole architectural
-state: every line above, floats included. What the model shows no value for is
+state: every value above, floats included. What the model shows no value for is
 not compared.
 
 Memory dumps are ranges, not whole spaces. Per-thread regions, if the new
 variant keeps any, are dumped per thread in thread order.
 
-The RTL side must be able to emit the observation. Until it can, G2 is untested —
-say so rather than implying agreement. Making that happen is not `golden/` work;
-it is a request to the RTL owner.
+The RTL prints nothing. Its testbench runs the kernel on the model too, and
+compares what the RTL commits, and then the RTL's registers and memory, with
+the observation. It has to know the inside of the RTL, so it is not `golden/`
+work. Until it exists, G2 is untested — say so rather than implying agreement.
 
 ---
 
@@ -399,7 +409,7 @@ Use these words with these meanings, and do not resurrect retired ones:
 | **TBD**, **illegal** | The spec's words for a gap, and for something software must not do ([`spec/README.md`](spec/README.md#terminology)). The spec leaves nothing *unspecified* (§1). |
 | **scratchpad** | The new memory hierarchy's on-core storage; banked, DMA-fed. |
 | **barrier** | A rendezvous object for the paths of a warp: a pair of words in memory, identified by its address (`spec/BARRIERS.md`). |
-| **observation** | The dump in §4: the only thing exchanged between implementations. |
+| **observation** | What the model prints about a run (§4). |
 | ~~lane~~ | Retired for *thread*. |
 | ~~leader selection~~ | Previous variant's per-path memory coalescing. Do not implement speculatively. |
 | ~~TLS~~ | Previous variant's per-thread memory region. Do not implement speculatively. |

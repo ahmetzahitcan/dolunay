@@ -187,12 +187,13 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     ID.
   - `src/inspector.rs`: read-only views of a machine, which take it by value
     so it cannot step while inspected, and iterate in ID order.
-  - `src/observation.rs`: the observation of a run as text (`CONTRACT.md` §4).
-    A rule's name in it is that of its variant in `src/illegal.rs`, so renaming
-    a variant changes the observation.
-  - `src/main.rs`: the command `dolunay IMAGE BUDGET`, which executes a flat
-    binary in the reference run and prints the observation. `tests/command.rs`
-    checks its exit status.
+  - `src/observation.rs`: `observe`, which executes a machine in the reference
+    run and gives the observation as JSON (`CONTRACT.md` §4). A rule's name in
+    it is that of its variant in `src/illegal.rs`, so renaming a variant changes
+    the observation.
+  - `src/main.rs`: the command `dolunay IMAGE BUDGET [--instructions]`, which
+    prints the observation of a flat binary. `tests/command.rs` checks its exit
+    status.
   - `src/illegal.rs`: the illegal acts the model detects, which end a run as
     `illegal`, and `Violation`, one of them with its first offender, the
     culprit (`CONTRACT.md` §4). `Illegal::may_carry_culprit` and
@@ -224,6 +225,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   The previous designs' code is in git history (the Zig one up to the commit
   that replaced it, the Renode-hosted one under the tag `archive/renode`); do
   not restore it.
+- `python/golden.py` runs the command from Python and returns the observation
+  parsed. It builds the model first, so it never runs an old one.
 - The custom instructions are `yield`, `wdone`, `binit`, `bsync`, `sig`,
   `wait` and the `wamo.<op>` atomics (`spec/ISA.md` §4), all specified
   (`spec/BARRIERS.md`, `spec/RACES.md` §3.1, `spec/ATOMICS.md` §1.1); all
@@ -242,7 +245,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   thread's registers and flags, the CSRs, warp runs including `lw`/`sw`,
   store conflicts, `yield`, `wdone`, atomics and barriers, running a machine to each
   `Outcome` and under several schedules, races between warps, the
-  inspectors, the observation, and the command's exit status. Say how many tests
+  inspectors, the observation, and the command's exit status; the ones in
+  `python/`, that Python gets the observation. Say how many tests
   ran and passed; do not claim a run you did not see.
 
 ## 7. Building and running — the traps
@@ -250,6 +254,7 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
 - Run `cargo test` from `model/`, with at least the Rust version that
   `rust-version` in `model/Cargo.toml` names. It moves only on purpose, with
   the code updated in the same commit.
+- Run `python3 -m unittest` from `python/`: it finds the tests only there.
 - SoftFloat is the git submodule `model/berkeley-softfloat-3`. After cloning,
   run `git submodule update --init`; `model/build.rs` stops with that
   instruction when the submodule is missing. Building it needs a C compiler.
@@ -287,8 +292,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   reviewable without running it.
 - **Do not invent commands or transcripts.** Run the check before claiming a
   tool exists.
-- The strongest check the contract names is comparing the model's
-  observation with the RTL's (`CONTRACT.md` §4); it does not exist yet. If
+- The strongest check the contract names is comparing the RTL with the model
+  (`CONTRACT.md` §1, guarantee 3); it does not exist yet. If
   your change has no test, say what a test would assert.
 
 ## 10. Housekeeping
