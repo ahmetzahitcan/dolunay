@@ -7,8 +7,9 @@
 /// Threads per warp (CONTRACT.md §2, Geometry).
 pub const THREADS_PER_WARP: usize = 32;
 
-// Warps per machine. Placeholder.
-pub const WARPS_PER_MACHINE: usize = 32;
+/// Warps per machine. Placeholder: as many as the RTL has, so that both can run
+/// the same kernel.
+pub const WARPS_PER_MACHINE: usize = 8;
 
 /// How many signal IDs there are, 0 to this minus one. Provisional
 /// (spec/RACES.md §3.1, §6.1).
