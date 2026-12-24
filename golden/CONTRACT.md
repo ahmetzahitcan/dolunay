@@ -345,10 +345,7 @@ table only states what the model's work depends on.
 | Rust, at least the version `rust-version` in `model/Cargo.toml` names | the model | `rustc --version` |
 | A C compiler | the Berkeley SoftFloat the model links | `cc --version` |
 | RISC-V bare-metal GCC | building kernels | `riscv32-unknown-elf-gcc --version` |
-| Icarus Verilog **or** Verilator | the RTL side of G2, once an RTL exists to test | `iverilog -V` / `verilator --version` |
-
-`../tb/tb_pipeline.sv` instantiates the full core and reads `irom.mem`, so it is a
-starting point for the RTL side; whether it elaborates under Icarus is unverified.
+| Verilator, cocotb and Bender | the RTL side of G2 ([`../pytb/README.md`](../pytb/README.md)) | `verilator --version` / `bender --version` |
 
 ### The toolchain name is fixed; the toolchain is not
 

@@ -26,6 +26,8 @@ Found 2026-11-06. Checked: `tb/tb_thread_scheduler.sv:7`,
 `src/params_pkg.sv:26`.
 
 The testbench sets `N_THREADS = 32`; `params_pkg.sv` sets `N_THREADS = 8`.
+**Resolved on `ooo-lite`:** `2af895a` (2026-09-23) deleted the testbench.
+`develop` still has it.
 
 ## F3 — Software headers assume a different geometry from the RTL
 
@@ -33,6 +35,8 @@ Found 2026-11-06. Checked: `ss/hdr/simt.h:10-11`, `src/params_pkg.sv:25-26`.
 
 `simt.h` says 4 warps × 8 threads; the RTL says 8 × 8. (Geometry for the model is
 undecided either way — `CONTRACT.md` §2.)
+**Updated 2026-12-24:** the RTL on `ooo-lite` has 8 warps × 32 threads, and so
+has the model. `simt.h` still says 4 × 8.
 
 ## F4 — `nearn` resets its result without synchronisation
 
@@ -177,6 +181,11 @@ it matches every SYSTEM word that no other row claims, and writes zero to `rd`
 - funct3 = 000 and 100, which are not CSR instructions (`ecall`, `ebreak`, and
   a reserved funct3), decode as `CSR_OTHER` instead of being rejected.
 
+**Updated 2026-12-24:** on `ooo-lite`, `CSR_OTHER` is switched off, and so is
+every other CSR row except `xwarpid`, `xthrid` and `csrrw` of `fflags`. The
+decoder has no row for these words any more: it warns in simulation, and the
+hardware may do anything.
+
 ## F10 — The CSV has no rows for the atomics, `sig`, `wait` and `xrank`
 
 Found 2026-12-16. Checked: `control_unit/control_unit.csv` has no row on
@@ -190,3 +199,63 @@ and no row names `0xCC5`; against `spec/ISA.md` §3-§4.
 the read-only CSR `xrank` (`0xCC5`). The model decodes them from the spec, as
 `CONTRACT.md` §3 ranks it above the CSV; the RTL's decoder has no rows for
 them.
+
+**Updated 2026-12-24:** on `ooo-lite`, the rows `BINIT`, `BSYNC_0`, `YIELD`,
+`WDONE`, `JALR` and `FENCE` are switched off as well.
+
+## F11 — The RTL's paths take turns in another order than the spec's
+
+Found 2026-12-24. Checked: `src/thread_scheduler.sv` on `ooo-lite` alone in
+Verilator, and the same splits and yields on the model, against
+`spec/EXECUTION-MODEL.md` §2.
+
+The spec has a queue: `yield` makes the path at its front active, and a path that
+yields, or that a split makes, joins at its back. The RTL goes through its slots
+by number, and a split takes the lowest free one. For example:
+
+1. Path A splits, and B leaves it. A yields to B.
+2. B splits, and C leaves it. B yields.
+
+Now it is A's turn in the spec, because it has waited longer than C. The RTL goes
+on with C, whose slot comes after B's. The order of the paths is part of the
+warp program order, so the RTL has to follow the queue.
+
+No kernel shows it yet, because nothing drives `yield_i`
+(`src/core_frontend.sv:239`).
+
+## F12 — Busy warps can shut out the others
+
+Found 2026-12-24, in a code review. Checked: a kernel on the core of `ooo-lite`,
+in which seven warps repeat three `add` and a jump, and warp 0 executes 60
+`addi` before it loops as well. After cycle 2,150 of 60,000, warps 0 to 3
+committed nothing.
+
+The operand-fetch stage picks the next warp by its function unit, then by whether
+its queue is full (`src/core_middleend.sv:136`). How long a warp has waited does
+not count.
+
+That costs time, but cannot hang a legal kernel that would end otherwise: no warp
+is busy because it waits for another, since polling is a race (`spec/RACES.md`
+§2, §4), and a warp in a `wait` executes nothing (§3.1). So `wait` must not be
+built as an instruction that is tried again and again, or the waiting warps could
+shut out the one that they wait for.
+
+Tried, and not adopted: the warp whose last turn is the longest ago goes first.
+That takes 3 bits for each warp, and then every warp kept running. On 48 random
+kernels it took 3.6% more cycles, with finished warps stopped.
+
+## F13 — Two tests in `pytb/` check less than they say
+
+Found 2026-12-24, in a code review. Checked on `ooo-lite`, as each entry says.
+
+- **`test_port_a_write_gating`**
+  (`pytb/core_middleend/test_core_middleend.py:579`) cannot fail. It looks right
+  after the push, before the operation could have been dispatched. With
+  `!rfa_write_en_i` taken out of `src/core_middleend.sv:305`, all five tests of
+  the middle end still pass. `core_top` does notice: none of 48 kernels passes.
+  The docstring is out of date too, because port B reads the operands while port
+  A is busy.
+- **The load/store testbench** checks that a result stays the same while it is
+  stalled (`pytb/fu_lsu/test_fu_lsu.py:308`), but compares only its mask,
+  instruction and loaded values, and not its warp, `seq` or PC. The immediate is 0
+  in all of its tests (read, not run).
