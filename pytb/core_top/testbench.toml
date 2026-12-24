@@ -1,0 +1,66 @@
+# The metadata of this testbench. pytb/run.py reads it to find the testbench,
+# to work out what it is built from, and to work out what options it takes.
+#
+# The name it is selected by on the command line. It defaults to the name of
+# the folder.
+name = "core_top"
+
+# What it is. It is shown in the list of the testbenches.
+description = "the whole core, against the golden model"
+
+# The HDL top module.
+toplevel = "tb_core_top_cocotb"
+
+# The Python module the tests are in. It is imported from this folder, which
+# is put on the import path of the simulator.
+module = "test_core_top"
+
+# The files of the testbench itself, relative to this folder.
+sources = ["tb_core_top_cocotb.sv"]
+
+# The project's own files, relative to the project root, in the order
+# Verilator needs them: the packages first, in dependency order, then the
+# RTL.
+project_sources = [
+    "src/params_pkg.sv",
+    "src/control_unit_pkg.sv",
+    "src/core_pkg.sv",
+    "src/alu.sv",
+    "src/control_unit.sv",
+    "src/core_backend.sv",
+    "src/core_frontend.sv",
+    "src/core_middleend.sv",
+    "src/core_top.sv",
+    "src/fu_bju.sv",
+    "src/fu_csru.sv",
+    "src/fu_fpnew.sv",
+    "src/fu_lsu.sv",
+    "src/fu_multialu.sv",
+    "src/fuhelper_combinatorial.sv",
+    "src/immediate_decoder.sv",
+    "src/mem_read_formatter.sv",
+    "src/mem_write_formatter.sv",
+    "src/minmax_reducer.sv",
+    "src/priority_encoder.sv",
+    "src/ram.sv",
+    "src/register_file.sv",
+    "src/scoreboard.sv",
+    "src/scoreboard_mask.sv",
+    "src/scratchpad.sv",
+    "src/sim__instr_formatter.sv",
+    "src/thread_scheduler.sv",
+    "src/warp_scheduler.sv",
+]
+
+# The files of the Bender checkouts, matched by the end of their path. The core
+# has the FPU in it, so it needs all of them.
+bender_sources = [".sv"]
+
+# Only what the harness shows is needed, and the whole core is slow to simulate
+# when every signal in it can be reached.
+public_signals = false
+
+[options]
+kinds = { type = "str", default = "integer,jump,memory,float", help = "the kinds of instructions in the kernels; branch and division are missing here because the core cannot do them yet" }
+kernels = { type = "int", default = 8, help = "how many kernels to run" }
+seed = { type = "str", help = "the seed of the first kernel; the next ones count up from it" }

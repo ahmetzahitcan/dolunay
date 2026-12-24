@@ -25,13 +25,20 @@ pytb/
   register_file/
     testbench.toml
     test_register_file.py the SIMD register file testbench
+  core_top/
+    testbench.toml
+    tb_core_top_cocotb.sv the harness of the core testbench
+    random_kernel.py      makes the kernels it runs
+    test_core_top.py      the core testbench, which compares it with golden/
 ```
 
 `demo` is an example: the smallest testbench that shows the conventions of
 this project. `fu_lsu` is the cocotb version of `tb/tb_fu_lsu.sv`, the
 load/store unit testbench, `core_middleend` is the cocotb version of
 `tb/tb_core_middleend.sv`, and `register_file` is the cocotb version of
-`tb/tb_register_file.sv`.
+`tb/tb_register_file.sv`. `core_top` is the testbench of the whole core: it
+runs random kernels on the core and on the golden model in `golden/`, and
+compares the two.
 
 A folder with a `testbench.toml` in it *is* a testbench: `run.py` finds them
 by looking for the file, so a new testbench is a new folder and nothing
@@ -104,6 +111,16 @@ the distribution, so it is left alone.
 
 **Bender** manages the checkouts under `.bender/`, and the load/store unit
 testbench needs the fpnew package from there. `bender update` refreshes it.
+If `bender` crashes as soon as it starts, whatever its arguments are, the
+SystemVerilog parser it is built with does not get along with the system's C
+library. The testbenches do not need that parser, so build it without:
+
+```sh
+cargo install bender --locked --no-default-features --force
+```
+
+**Rust** builds the golden model, which only the core testbench needs. See
+`golden/README.md`; the submodule it mentions is needed as well.
 
 ### The environment variables
 
@@ -196,6 +213,17 @@ class Mode(Enum):
 The seed is printed at the start of the run, so a failure can be
 reproduced.
 
+The core testbench makes its kernels from seeds as well, and every kernel is a
+test, with its seed in its name:
+
+```sh
+python3 pytb/run.py core_top                                         # random ones
+python3 pytb/run.py core_top --core_top+seed 5 --core_top+kernels 1  # one again
+python3 pytb/run.py core_top --core_top+kinds integer,memory         # only these
+```
+
+The seed gives the same kernel only for the same kinds of instructions.
+
 ### How an option reaches the testbench
 
 The runner hands the options over in the environment, one variable each,
@@ -285,6 +313,31 @@ It is a precondition and not a check: if the parameters are not the ones
 the model has, the model is not a model of this design, and every check
 that follows would be meaningless. So the test stops there.
 
+## How the core testbench is put together
+
+- `core_top/random_kernel.py` makes the kernels. They have to be legal, and the
+  golden model says so when one is not.
+- `golden/python/golden.py` runs a kernel on the golden model, and returns what
+  every instruction wrote and the state at the end.
+- `core_top/tb_core_top_cocotb.sv` is the harness. It holds the core and its
+  instruction memory, and shows what the core commits and what its state is.
+- `core_top/test_core_top.py` compares the two, the way `golden/CONTRACT.md` §1
+  says: each warp's instructions in their order, and the state at the end, but
+  not the cycles, nor the order of the warps.
+
+A failure is the first difference, and names the instruction:
+
+```
+AssertionError: warp 7, instruction 292, 0x4c8 lb x18, 0x45d(x25): x18 of thread 0 is 0xc0, and should be 0xffffffc0
+```
+
+The last kernel is left in the build tree. To see one that failed, run its seed
+alone and disassemble it, with the `objdump` of any RISC-V toolchain:
+
+```sh
+riscv64-linux-gnu-objdump -D -b binary -m riscv:rv32 ~/dolunay-sim/pytb/core_top/kernel.bin
+```
+
 ## Writing a testbench
 
 **Drive on the falling edge, sample on the falling edge.** Nothing then races
@@ -336,6 +389,7 @@ says what the testbench is:
 | `sources` | the files of the testbench itself, relative to its folder |
 | `project_sources` | the project's files, relative to the project root |
 | `bender_sources` | the files of the Bender checkouts, matched by the end of their path |
+| `public_signals` | `false` if cocotb needs only what the harness marks as public, which makes a large design much faster to simulate; `true` by default |
 
 The folder is put on the import path of the simulator, so the test module
 and the model it imports are found next to each other, and they import each

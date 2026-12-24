@@ -286,8 +286,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
 - **Do not invent commands or transcripts.** Run the check before claiming a
   tool exists.
 - The strongest check the contract names is comparing the RTL with the model
-  (`CONTRACT.md` §1, guarantee 3); it does not exist yet. If
-  your change has no test, say what a test would assert.
+  (`CONTRACT.md` §1, guarantee 3): `python3 pytb/run.py core_top`, from the
+  folder above. If your change has no test, say what a test would assert.
 
 ## 10. Housekeeping
 

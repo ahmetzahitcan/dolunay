@@ -65,6 +65,7 @@ METADATA_KEYS = {
     "sources",
     "project_sources",
     "bender_sources",
+    "public_signals",
     "autorun",
     "options",
 }
@@ -106,6 +107,7 @@ class Testbench:
     sources: list[Path] = field(default_factory=list)  # its own files
     project_sources: list[Path] = field(default_factory=list)  # the project's
     bender_sources: list[str] = field(default_factory=list)  # Bender's
+    public_signals: bool = True  # whether cocotb reaches the signals in the design
     autorun: bool = True  # run when running all of them
     options: dict[str, Option] = field(default_factory=dict)
 
@@ -187,6 +189,7 @@ def load_testbench(folder: Path, metadata: Path) -> Testbench:
         sources=sources,
         project_sources=project_sources,
         bender_sources=list(data.get("bender_sources", [])),
+        public_signals=data.get("public_signals", True),
         autorun=data.get("autorun", True),
         options=load_options(data.get("options", {}), metadata),
     )
@@ -434,14 +437,19 @@ def run_testbench(
 
     Returns the number of tests and the number of failures.
     """
+    import cocotb_tools.runner
     from cocotb_tools.check_results import get_results
-    from cocotb_tools.runner import get_runner
+
+    # cocotb compiles four files at a time unless it is told otherwise, which is
+    # slow for the whole core. This leaves half of the machine to its user.
+    jobs = max(1, (os.cpu_count() or 1) // 2)
+    cocotb_tools.runner.MAX_PARALLEL_BUILD_JOBS = jobs
 
     build_dir = BUILD_ROOT / testbench.name
     fingerprint = build_fingerprint(verilator)
     prepare_build_tree(build_dir, fingerprint)
 
-    runner = get_runner("verilator")
+    runner = cocotb_tools.runner.get_runner("verilator")
     sources, defines, includes = testbench.build_inputs()
     runner.build(
         sources=[str(source) for source in sources],
@@ -451,7 +459,11 @@ def run_testbench(
         # --timing is how the SystemVerilog flow builds too: it tells
         # Verilator what to do with the event controls it cannot work out
         # statically, such as the wait for a clock edge in an initial block.
-        build_args=["-Wno-fatal", "--timing"],
+        build_args=[
+            "-Wno-fatal",
+            "--timing",
+            *([] if testbench.public_signals else ["--no-public-flat-rw"]),
+        ],
         build_dir=build_dir,
         always=True,
         waves=args.waves,
