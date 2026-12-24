@@ -149,18 +149,18 @@ class TestArrayEmission(GeneratorTestCase):
     def test_package_emits_length_and_identifier_localparams(self):
         data, _ = self.parse(BASE)
         _, package = self._emit(data)
-        self.assertIn("\tlocalparam int LEN_ARR = 3;\n", package)
-        self.assertIn("\tlocalparam int LEN_FLAGS = 2;\n", package)
-        self.assertIn("\tlocalparam int FLAGS_FOO = 0;\n", package)
-        self.assertIn("\tlocalparam int FLAGS_BAR = 1;\n", package)
-        self.assertIn("\tlocalparam int LEN_CNT = 2;\n", package)
+        self.assertIn("\tlocalparam int N_ARR = 3;\n", package)
+        self.assertIn("\tlocalparam int N_FLAGS = 2;\n", package)
+        self.assertIn("\tlocalparam int I_FLAGS_FOO = 0;\n", package)
+        self.assertIn("\tlocalparam int I_FLAGS_BAR = 1;\n", package)
+        self.assertIn("\tlocalparam int N_CNT = 2;\n", package)
 
     def test_package_emits_array_fields(self):
         data, _ = self.parse(BASE)
         _, package = self._emit(data)
-        self.assertIn("\t\tarr_e [LEN_ARR-1:0] arr;\n", package)
-        self.assertIn("\t\text_pkg::flag_e [LEN_FLAGS-1:0] flags;\n", package)
-        self.assertIn("\t\tlogic [LEN_CNT-1:0][3:0] cnt;\n", package)
+        self.assertIn("\t\tarr_e [N_ARR-1:0] arr;\n", package)
+        self.assertIn("\t\text_pkg::flag_e [N_FLAGS-1:0] flags;\n", package)
+        self.assertIn("\t\tlogic [N_CNT-1:0][3:0] cnt;\n", package)
 
     def test_module_emits_element_assignments(self):
         data, _ = self.parse(BASE)
@@ -168,8 +168,8 @@ class TestArrayEmission(GeneratorTestCase):
         self.assertIn("                instr_o.arr[0] = ARR_A;\n", module)
         self.assertIn("                instr_o.arr[1] = ARR_B;\n", module)
         self.assertIn("                instr_o.arr[2] = ARR_C;\n", module)
-        self.assertIn("                instr_o.flags[FLAGS_FOO] = ext_pkg::FLAG_ADD;\n", module)
-        self.assertIn("                instr_o.flags[FLAGS_BAR] = ext_pkg::FLAG_SUB;\n", module)
+        self.assertIn("                instr_o.flags[I_FLAGS_FOO] = ext_pkg::FLAG_ADD;\n", module)
+        self.assertIn("                instr_o.flags[I_FLAGS_BAR] = ext_pkg::FLAG_SUB;\n", module)
         self.assertIn("                instr_o.cnt[0] = 4;\n", module)
         self.assertIn("                instr_o.cnt[1] = 8;\n", module)
 
@@ -182,9 +182,10 @@ class TestArrayEmission(GeneratorTestCase):
         data, _ = self.parse(text)
         _, package = self._emit(data)
         self.assertIn(
-            "\n\n\tlocalparam int LEN_BR = 2;\n\n\ttypedef struct packed {\n",
+            "\n\n\tlocalparam int N_BR = 2;\n\tlocalparam int W_BR = $clog2(N_BR);\n"
+            "\n\ttypedef struct packed {\n",
             package)
-        self.assertIn("\t\tlogic [LEN_BR-1:0] br;\n", package)
+        self.assertIn("\t\tlogic [N_BR-1:0] br;\n", package)
 
 
 if __name__ == "__main__":
