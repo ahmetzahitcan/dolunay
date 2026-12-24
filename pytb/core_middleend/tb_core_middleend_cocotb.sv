@@ -152,11 +152,11 @@ module tb_core_middleend_cocotb
 
     // The branch output of the middle end is not looked at.
     logic         branch_complete_w;
-    simd_mask_t   branch_mask_w;
-    branch_type_e branch_type_w;
     warp_id_t     branch_warp_id_w;
-    pc_t          branch_pc_w;
+    logic         branch_taken_w;
     pc_t          branch_target_w;
+    simd_mask_t   branch_leaving_mask_w;
+    pc_t          branch_leaving_pc_w;
 
     core_middleend u_dut (
         .clk              (clk),
@@ -178,11 +178,11 @@ module tb_core_middleend_cocotb
         .spad_wen_o       (spad_wen_w),
         .spad_rdata_i     (spad_rdata_w),
         .branch_complete_o(branch_complete_w),
-        .branch_mask_o   (branch_mask_w),
-        .branch_type_o   (branch_type_w),
         .branch_warp_id_o(branch_warp_id_w),
-        .branch_pc_o     (branch_pc_w),
+        .branch_taken_o  (branch_taken_w),
         .branch_target_o (branch_target_w),
+        .branch_leaving_mask_o(branch_leaving_mask_w),
+        .branch_leaving_pc_o(branch_leaving_pc_w),
         .fflags_i        ('0)
     );
 

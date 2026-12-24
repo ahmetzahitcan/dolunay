@@ -29,6 +29,8 @@ module core_backend
     output seq_t hsb_rel_seq_o,
     input wire hazard_mask_t hsb_rel_valid_i, // INFO: Remains unneeded for now...
 
+    output seq_t [N_WARPS-1:0] rob_head_o,
+
     output fpnew_pkg::status_t [N_WARPS-1:0][N_THREADS-1:0] fflags_o
 );
     // Pipeline control
@@ -43,6 +45,7 @@ module core_backend
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             wb_stage_valid_r <= '0;
+            cm_stage_valid_r <= '0;
         end else begin
             wb_stage_valid_r <= result_handshake_w;
             cm_stage_valid_r <= rob_output_valid_w;
@@ -90,6 +93,7 @@ module core_backend
     fu_result_s rob_r [0:N_WARPS-1][0:ROB_SIZE-1];
     logic [N_WARPS-1:0][ROB_SIZE-1:0] rob_valid_r;
     logic [N_WARPS-1:0][W_ROB_ADDR-1:0] rob_head_r;
+    assign rob_head_o = rob_head_r;
 
     always_comb begin
         rob_output_valid_w = 0;
@@ -166,11 +170,13 @@ module core_backend
         end else begin
             if (cm_stage_valid_r) begin
                 for (int i = 0; i < N_THREADS; i++) begin
-                    unique case (cm_fu_result_r.instr.fflags_update)
-                        FFLAGS_UPDATE_NONE: ;
-                        FFLAGS_UPDATE_ACC_FPU_STATUS: cm_fflags_r[cm_fu_result_r.warp_id][i] <= cm_fflags_r[cm_fu_result_r.warp_id][i] | cm_fu_result_r.fpu_status[i];
-                        FFLAGS_UPDATE_CSRW: cm_fflags_r[cm_fu_result_r.warp_id][i] <= cm_fu_result_r.csrw_result[i][$bits(fpnew_pkg::status_t)-1:0];
-                    endcase
+                    if (cm_fu_result_r.mask[i]) begin
+                        unique case (cm_fu_result_r.instr.fflags_update)
+                            FFLAGS_UPDATE_NONE: ;
+                            FFLAGS_UPDATE_ACC_FPU_STATUS: cm_fflags_r[cm_fu_result_r.warp_id][i] <= cm_fflags_r[cm_fu_result_r.warp_id][i] | cm_fu_result_r.fpu_status[i];
+                            FFLAGS_UPDATE_CSRW: cm_fflags_r[cm_fu_result_r.warp_id][i] <= cm_fu_result_r.csrw_result[i][$bits(fpnew_pkg::status_t)-1:0];
+                        endcase
+                    end
                 end
             end
         end

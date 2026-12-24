@@ -110,6 +110,11 @@ module core_top
     logic sb_chk3_en_w;
     logic sb_chk3_busy_w;
 
+    reg_id_t sb_chk4_idx_w;
+    regfile_sel_e sb_chk4_regfile_w;
+    logic sb_chk4_en_w;
+    logic sb_chk4_busy_w;
+
     reg_id_t sb_acq_idx_w;
     regfile_sel_e sb_acq_regfile_w;
     seq_t sb_acq_seq_w;
@@ -121,14 +126,15 @@ module core_top
     logic sb_rel_en_w;
     logic sb_rel_valid_w;
 
-    logic sb_chk_busy_w [0:2];
+    logic sb_chk_busy_w [0:3];
     assign sb_chk1_busy_w = sb_chk_busy_w[0];
     assign sb_chk2_busy_w = sb_chk_busy_w[1];
     assign sb_chk3_busy_w = sb_chk_busy_w[2];
+    assign sb_chk4_busy_w = sb_chk_busy_w[3];
 
     scoreboard #(
         .N_ENTRIES(N_WARPS * N_REGISTERS * N_REGFILES),
-        .N_CHECK_PORTS(3)
+        .N_CHECK_PORTS(4)
     ) u_reg_scoreboard (
         .clk(clk),
         .rst_n(rst_n),
@@ -136,9 +142,10 @@ module core_top
         .chk_id_i({
             {sb_frontend_warp_id_w, sb_chk1_idx_w, sb_chk1_regfile_w},
             {sb_frontend_warp_id_w, sb_chk2_idx_w, sb_chk2_regfile_w},
-            {sb_frontend_warp_id_w, sb_chk3_idx_w, sb_chk3_regfile_w}
+            {sb_frontend_warp_id_w, sb_chk3_idx_w, sb_chk3_regfile_w},
+            {sb_frontend_warp_id_w, sb_chk4_idx_w, sb_chk4_regfile_w}
         }),
-        .chk_en_i({sb_chk1_en_w, sb_chk2_en_w, sb_chk3_en_w}),
+        .chk_en_i({sb_chk1_en_w, sb_chk2_en_w, sb_chk3_en_w, sb_chk4_en_w}),
         .chk_busy_o(sb_chk_busy_w),
 
         .acq_id_i({sb_frontend_warp_id_w, sb_acq_idx_w, sb_acq_regfile_w}),
@@ -180,12 +187,14 @@ module core_top
     // - Front-end
 
     // FIXME: find a better place to put these
+    seq_t [N_WARPS-1:0] rob_head_w;
+
     logic branch_complete_w;
-    simd_mask_t branch_mask_w;
-    branch_type_e branch_type_w;
     warp_id_t branch_warp_id_w;
-    pc_t branch_pc_w;
+    logic branch_taken_w;
     pc_t branch_target_w;
+    simd_mask_t branch_leaving_mask_w;
+    pc_t branch_leaving_pc_w;
 
     core_frontend #(
         .IROM_SIZE(IROM_SIZE)
@@ -212,6 +221,10 @@ module core_top
         .sb_chk3_regfile_o(sb_chk3_regfile_w),
         .sb_chk3_en_o(sb_chk3_en_w),
         .sb_chk3_busy_i(sb_chk3_busy_w),
+        .sb_chk4_idx_o(sb_chk4_idx_w),
+        .sb_chk4_regfile_o(sb_chk4_regfile_w),
+        .sb_chk4_en_o(sb_chk4_en_w),
+        .sb_chk4_busy_i(sb_chk4_busy_w),
 
         .sb_acq_idx_o(sb_acq_idx_w),
         .sb_acq_regfile_o(sb_acq_regfile_w),
@@ -223,12 +236,13 @@ module core_top
         .hsb_acq_seq_o(hsb_acq_seq_w),
         .hsb_busy_i(hsb_busy_w),
 
+        .rob_head_i(rob_head_w),
         .branch_complete_i(branch_complete_w),
-        .branch_mask_i(branch_mask_w),
-        .branch_type_i(branch_type_w),
         .branch_warp_id_i(branch_warp_id_w),
-        .branch_pc_i(branch_pc_w),
-        .branch_target_i(branch_target_w)
+        .branch_taken_i(branch_taken_w),
+        .branch_target_i(branch_target_w),
+        .branch_leaving_mask_i(branch_leaving_mask_w),
+        .branch_leaving_pc_i(branch_leaving_pc_w)
     );
 
     // - Scratchpad
@@ -275,11 +289,11 @@ module core_top
     	.spad_wen_o       (spad_wen_w),
     	.spad_rdata_i     (spad_rdata_w),
     	.branch_complete_o(branch_complete_w),
-    	.branch_mask_o    (branch_mask_w),
-    	.branch_type_o    (branch_type_w),
     	.branch_warp_id_o (branch_warp_id_w),
-    	.branch_pc_o      (branch_pc_w),
+    	.branch_taken_o   (branch_taken_w),
     	.branch_target_o  (branch_target_w),
+    	.branch_leaving_mask_o(branch_leaving_mask_w),
+    	.branch_leaving_pc_o(branch_leaving_pc_w),
     	.fflags_i         (fflags_w)
     );
 
@@ -305,6 +319,7 @@ module core_top
         .hsb_rel_mask_o    (hsb_rel_mask_w),
         .hsb_rel_seq_o     (hsb_rel_seq_w),
         .hsb_rel_valid_i   (hsb_rel_valid_w),
+        .rob_head_o        (rob_head_w),
         .fflags_o          (fflags_w)
     );
 

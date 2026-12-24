@@ -14,6 +14,9 @@
 // external operation / valid / result off the FPU's combinational paths and
 // costs one cycle of latency. The ready/valid expressions still allow a slot to
 // be drained and refilled on the same edge, so throughput is unaffected.
+//
+// Divisions and square roots do not go to FPnew, but to simd_divsqrt.sv, which
+// sits between the same two skid registers.
 
 module fu_fpnew
     import params_pkg::*;
@@ -124,6 +127,16 @@ module fu_fpnew
         instr: in_skid_operation_r.instr
     };
 
+    // - Choice between FPnew and simd_divsqrt
+
+    logic in_is_divsqrt_w;
+    assign in_is_divsqrt_w = in_skid_operation_r.instr.fpu_opcode == fpnew_pkg::DIV ||
+        in_skid_operation_r.instr.fpu_opcode == fpnew_pkg::SQRT;
+
+    logic fpnew_in_ready_w;
+    logic divsqrt_in_ready_w;
+    assign fpu_in_ready_w = in_is_divsqrt_w ? divsqrt_in_ready_w : fpnew_in_ready_w;
+
     // -- FPU declaration
 
     localparam fpnew_pkg::fpu_features_t FPU_FEATURES = '{
@@ -135,10 +148,15 @@ module fu_fpnew
     };
 
     localparam fpnew_pkg::fpu_implementation_t FPU_IMPLEMENTATION = '{
-        PipeRegs: '{default: 32'd1},
+        PipeRegs: '{
+            '{default: 32'd1}, // ADDMUL
+            '{default: 32'd1}, // DIVSQRT
+            '{default: 32'd1}, // NONCOMP
+            '{default: 32'd1}  // CONV
+        },
         UnitTypes: '{
             '{default: fpnew_pkg::PARALLEL}, // ADDMUL - Merged or Parallel
-            '{default: fpnew_pkg::MERGED},   // DIVSQRT - Merged
+            '{default: fpnew_pkg::DISABLED}, // DIVSQRT - see simd_divsqrt.sv
             '{default: fpnew_pkg::PARALLEL}, // NONCOMP - Parallel
             '{default: fpnew_pkg::MERGED}    // CONV - Merged
         },
@@ -151,6 +169,21 @@ module fu_fpnew
 
     fpnew_pkg::status_t [N_THREADS-1:0] status_w;
     tag_s out_tag_w;
+
+    // A division goes first. It has taken long enough, and FPnew can wait.
+    logic fpnew_out_valid_w;
+    logic divsqrt_out_valid_w;
+    logic [FPU_WIDTH-1:0] fpnew_result_w;
+    logic [FPU_WIDTH-1:0] divsqrt_result_w;
+    fpnew_pkg::status_t [N_THREADS-1:0] fpnew_status_w;
+    fpnew_pkg::status_t [N_THREADS-1:0] divsqrt_status_w;
+    tag_s fpnew_tag_w;
+    tag_s divsqrt_tag_w;
+
+    assign fpu_out_valid_w = divsqrt_out_valid_w || fpnew_out_valid_w;
+    assign result_1d_w     = divsqrt_out_valid_w ? divsqrt_result_w : fpnew_result_w;
+    assign status_w        = divsqrt_out_valid_w ? divsqrt_status_w : fpnew_status_w;
+    assign out_tag_w       = divsqrt_out_valid_w ? divsqrt_tag_w : fpnew_tag_w;
 
     // - FPU output skid register
     //
@@ -197,7 +230,8 @@ module fu_fpnew
     fpnew_top #(
         .Features       (FPU_FEATURES),
         .Implementation (FPU_IMPLEMENTATION),
-        .TagType        ( tag_s )
+        .TagType        ( tag_s ),
+        .TrueSIMDClass  ( 1 )
     ) u_fpu (
     	.clk_i         (clk),
     	.rst_ni        (rst_n),
@@ -211,18 +245,37 @@ module fu_fpnew
     	.vectorial_op_i(1'b1),
     	.simd_mask_i   (fpu_simd_mask),
     	.tag_i         (in_tag_w),
-    	.in_valid_i    (fpu_in_valid_w),
-    	.in_ready_o    (fpu_in_ready_w),
+    	.in_valid_i    (fpu_in_valid_w && !in_is_divsqrt_w),
+    	.in_ready_o    (fpnew_in_ready_w),
     	.flush_i       (1'b0),
-    	.result_o      (result_1d_w),
-    	.status_o      (status_w),
-    	.tag_o         (out_tag_w),
-        .out_valid_o   (fpu_out_valid_w),
-    	.out_ready_i   (fpu_out_ready_w),
+    	.result_o      (fpnew_result_w),
+    	.status_o      (fpnew_status_w),
+    	.tag_o         (fpnew_tag_w),
+        .out_valid_o   (fpnew_out_valid_w),
+    	.out_ready_i   (fpu_out_ready_w && !divsqrt_out_valid_w),
 
      // slang lint_off empty-output-connection
     	.busy_o        ()
      // slang lint_on empty-output-connection
+    );
+
+    simd_divsqrt #(
+        .TAG_TYPE(tag_s)
+    ) u_divsqrt (
+        .clk        (clk),
+        .rst_n      (rst_n),
+        .in_valid_i (fpu_in_valid_w && in_is_divsqrt_w),
+        .in_ready_o (divsqrt_in_ready_w),
+        .op_i       (in_skid_operation_r.instr.fpu_opcode),
+        .rnd_mode_i (fpu_rnd_mode),
+        .rs1_data_i (in_skid_operation_r.rs1_data),
+        .rs2_data_i (in_skid_operation_r.rs2_data),
+        .tag_i      (in_tag_w),
+        .out_valid_o(divsqrt_out_valid_w),
+        .out_ready_i(fpu_out_ready_w),
+        .result_o   (divsqrt_result_w),
+        .status_o   (divsqrt_status_w),
+        .tag_o      (divsqrt_tag_w)
     );
 
     // - Result assembly

@@ -220,9 +220,14 @@ test, with its seed in its name:
 python3 pytb/run.py core_top                                         # random ones
 python3 pytb/run.py core_top --core_top+seed 5 --core_top+kernels 1  # one again
 python3 pytb/run.py core_top --core_top+kinds integer,memory         # only these
+python3 pytb/run.py core_top --core_top+kernels 100                  # many
 ```
 
 The seed gives the same kernel only for the same kinds of instructions.
+
+Eight kernels, the default, find most mistakes. But some show in only one kernel
+of twenty, so run a hundred after a change to the pipeline. That takes a few
+minutes.
 
 ### How an option reaches the testbench
 
@@ -272,7 +277,8 @@ end's own signals and holds its function units busy:
   simulator's VPI.
 
 The middle end has the FPU in it, so it needs all of the Bender
-checkouts. That is what `bender_sources = [".sv"]` in its metadata means.
+checkouts. That is what `bender_sources = [".sv", ".v"]` in its metadata
+means. The divide unit is the part of them that is written in Verilog.
 
 ### The packed structs
 

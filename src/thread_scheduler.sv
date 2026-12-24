@@ -71,7 +71,6 @@ module thread_scheduler
     `endif
     end
 
-    // INFO: Don't hastily delete. This is used by the currently disabled branching logic.
     logic [W_THREADS-1:0] path_id_empty_w;
     logic empty_found_w;
 
@@ -146,9 +145,9 @@ module thread_scheduler
             end else if (split_i) begin
                 assert (split_mask_i != mask_w) else $error("Split mask is equal to the active thread mask.");
                 assert ((split_mask_i & ~mask_w) == '0) else $error("Split mask is not a subset of the active thread mask.");
-                assert (split_mask_i != '0) else $error("Split fired with empty taken mask.");
+                assert (split_mask_i != '0) else $error("Split fired with empty mask.");
 
-                // Divergent Jump: Path splinters. Allocate an empty slot for the taken threads, keeping the fall-through threads here.
+                // Divergent Jump: Path splinters. Allocate an empty slot for the threads that leave, keeping the leader's here.
                 // Mathematical Guarantee: Because N_THREADS == MAX_PATHS, we can never run out of empty slots during divergence.
                 assert (empty_found_w) else $error("No empty path found during divergence.");
 

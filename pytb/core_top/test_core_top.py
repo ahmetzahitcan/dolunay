@@ -32,10 +32,6 @@ import golden  # noqa: E402
 
 CLK_PERIOD_NS = 10
 
-# How many instructions the golden model executes on each warp. A kernel has to
-# reach its end before that.
-BUDGET = 1000
-
 # How many cycles the core may take until a warp that has something left to do
 # commits its next instruction. More than that, and it hangs.
 PATIENCE = 2000
@@ -72,10 +68,10 @@ class Core:
         self.threads = int(dut.param_n_threads_o.value)
         self.spad_size = int(dut.param_spad_size_o.value)
 
-    async def load(self, kernel: bytes) -> None:
+    async def load(self, image: bytes) -> None:
         """Put the core into reset, and a kernel into its instruction memory."""
         self.dut.rst_n.value = 0
-        words = unpack(f"<{len(kernel) // 4}I", kernel)
+        words = unpack(f"<{len(image) // 4}I", image)
         for i in range(len(self.dut.irom_r)):
             self.dut.irom_r[i].value = words[i] if i < len(words) else ENDLESS_LOOP
         await ClockCycles(self.dut.clk, 5)
@@ -160,7 +156,7 @@ def until_endless_loop(instructions: list[dict]) -> list[dict]:
     end = len(instructions)
     while end > 1 and instructions[end - 1] == instructions[end - 2]:
         end -= 1
-    assert end < len(instructions), "BUDGET is too small for this kernel"
+    assert end < len(instructions), "the budget is too small for this kernel"
     return instructions[:end]
 
 
@@ -243,8 +239,8 @@ async def compare_state(core: Core, run: dict, spad_before: bytes) -> None:
 async def test_random_kernel(dut, seed: int) -> None:
     """The core does with a random kernel what the golden model does."""
     kernel = random_kernel(seed, KINDS)
-    Path("kernel.bin").write_bytes(kernel)  # for looking at one that fails
-    run = golden.run(kernel, BUDGET, instructions=True)
+    Path("kernel.bin").write_bytes(kernel.image)  # for looking at one that fails
+    run = golden.run(kernel.image, kernel.budget, instructions=True)
     assert run["termination"] == "timeout", f"not a legal kernel: {run['illegal']}"
 
     core = Core(dut)
@@ -252,7 +248,7 @@ async def test_random_kernel(dut, seed: int) -> None:
     assert (core.warps, core.threads) == shape, f"golden has {shape} warps and threads"
 
     Clock(dut.clk, CLK_PERIOD_NS, unit="ns").start()
-    await core.load(kernel)
+    await core.load(kernel.image)
     spad_before = await core.scratchpad()
     await core.start()
     await compare_instructions(

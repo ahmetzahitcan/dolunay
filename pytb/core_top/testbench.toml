@@ -48,19 +48,20 @@ project_sources = [
     "src/scoreboard_mask.sv",
     "src/scratchpad.sv",
     "src/sim__instr_formatter.sv",
+    "src/simd_divsqrt.sv",
     "src/thread_scheduler.sv",
     "src/warp_scheduler.sv",
 ]
 
 # The files of the Bender checkouts, matched by the end of their path. The core
 # has the FPU in it, so it needs all of them.
-bender_sources = [".sv"]
+bender_sources = [".sv", ".v"]
 
 # Only what the harness shows is needed, and the whole core is slow to simulate
 # when every signal in it can be reached.
 public_signals = false
 
 [options]
-kinds = { type = "str", default = "integer,jump,memory,float", help = "the kinds of instructions in the kernels; branch and division are missing here because the core cannot do them yet" }
+kinds = { type = "str", default = "integer,jump,branch,memory,float,division", help = "the kinds of instructions in the kernels" }
 kernels = { type = "int", default = 8, help = "how many kernels to run" }
 seed = { type = "str", help = "the seed of the first kernel; the next ones count up from it" }

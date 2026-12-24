@@ -42,6 +42,11 @@ module core_frontend
     output logic sb_chk3_en_o,
     input wire logic sb_chk3_busy_i,
 
+    output reg_id_t sb_chk4_idx_o,
+    output regfile_sel_e sb_chk4_regfile_o,
+    output logic sb_chk4_en_o,
+    input wire logic sb_chk4_busy_i,
+
     output reg_id_t sb_acq_idx_o,
     output regfile_sel_e sb_acq_regfile_o,
     output seq_t sb_acq_seq_o,
@@ -52,12 +57,15 @@ module core_frontend
     output hazard_mask_t hsb_acq_mask_o,
     output seq_t hsb_acq_seq_o,
 
+    // The sequence number of each warp's oldest instruction that has not committed
+    input wire seq_t [N_WARPS-1:0] rob_head_i,
+
     // Branch interface
     input wire logic branch_complete_i,
-    input wire simd_mask_t branch_mask_i,
-    input wire branch_type_e branch_type_i,
     input wire warp_id_t branch_warp_id_i,
-    input wire pc_t branch_pc_i,
+    input wire logic branch_taken_i,
+    input wire simd_mask_t branch_leaving_mask_i,
+    input wire pc_t branch_leaving_pc_i,
     input wire pc_t branch_target_i,
 
     // Output to middle-end
@@ -76,14 +84,13 @@ module core_frontend
 
     // - Instruction Decode stage signals
     pc_t id_pc_r;
-    simd_mask_t id_mask_r;
     logic [31:2] id_undec_instr32_w;
     warp_id_t id_warp_id_r;
     logic id_delay_slot_w;
 
     // - Instruction Issue stage signals
     pc_t ii_pc_r;
-    simd_mask_t ii_mask_r;
+    simd_mask_t ii_mask_w;
     instr_s ii_instr_r;
     warp_id_t ii_warp_id_r;
     logic ii_sb_busy_w, ii_hsb_busy_w;
@@ -165,58 +172,18 @@ module core_frontend
     simd_mask_t [N_WARPS-1:0] u_thread_scheduler_mask_w;
 
     pc_t if_pc_w;
-    simd_mask_t if_mask_w;
 
     assign if_pc_w = u_thread_scheduler_pc_w[if_warp_id_r];
-    assign if_mask_w = u_thread_scheduler_mask_w[if_warp_id_r];
+
+    // Until its branch is resolved, a warp fetches as if it were not taken. All of
+    // that is right unless the path takes it, even if some threads leave the path,
+    // because an instruction gets its mask only when it issues.
+    logic redirect_w;
+    assign redirect_w = branch_complete_i && branch_taken_i;
 
     assign if_delay_slot_w = (ii_jump_w && if_warp_id_r == ii_warp_id_r) ||
-        (branch_complete_i && branch_type_i == BR_UNIFORM_ALL && if_warp_id_r == branch_warp_id_i);
+        (redirect_w && if_warp_id_r == branch_warp_id_i);
 
-    logic split_w;
-    // pc_t pc_next_w;
-    pc_t split_addr_w;
-
-    assign split_w = 0; // FIXME: disabling branching for now
-    assign split_addr_w = 'x;
-
-    /*
-    always_comb begin
-        pc_next_w = 'x;
-        split_w = 'x;
-        split_addr_w = 'x;
-
-        if (branch_complete_i) begin
-            unique case (branch_type_i)
-                BR_UNIFORM_ALL: begin
-                    pc_next_w = branch_target_i;
-                    split_w = 0;
-                    split_addr_w = 'x;
-                end
-                BR_UNIFORM_NONE: begin
-                    pc_next_w = branch_pc_i + 1; // FIXME: Wait, these are p1? Analyze why.
-                    split_w = 0;
-                    split_addr_w = 'x;
-                end
-                BR_DIVERGENT: begin
-                    pc_next_w = branch_pc_i + 1; // FIXME: Wait, these are p1? Analyze why.
-                    split_w = 1;
-                    split_addr_w = branch_target_i;
-                end
-            endcase
-        end else begin
-            if (ii_jump_w) begin
-                pc_next_w = ii_jump_addr_w;
-                split_w = 0;
-                split_addr_w = 'x;
-            end else begin
-                pc_next_w = if_pc_p1_w;
-                split_w = 0;
-                split_addr_w = 'x;
-            end
-        end
-    end
-    */
     // - Thread Schedulers
     generate
         for (genvar I = 0; I < N_WARPS; I++) begin : gen_thread_schedulers
@@ -247,9 +214,14 @@ module core_frontend
             logic [W_ROLLBACK_TABLE-1:0] rollback_table_idx_w;
             assign rollback_table_idx_w = {if_stage_fail_w[I], id_stage_fail_w[I], ii_stage_fail_w[I]};
 
+            logic warp_branch_w;
+            assign warp_branch_w = branch_complete_i && branch_warp_id_i == I;
+
             pc_t pc_next_w;
             always_comb begin
-                if (ii_stage_valid_r && ii_jump_w && ii_warp_id_r == I) begin
+                if (warp_branch_w && branch_taken_i) begin
+                    pc_next_w = branch_target_i;
+                end else if (ii_handshake_w && ii_jump_w && ii_warp_id_r == I) begin
                     pc_next_w = ii_jump_addr_w;
                 end else if (if_stage_valid_r && if_warp_id_r == I) begin
                     pc_next_w = pc_p1_rollback_table_w[rollback_table_idx_w];
@@ -266,9 +238,9 @@ module core_frontend
                 .pc_next_i(pc_next_w),
                 .yield_i(0),
 
-                .split_i(split_w),
-                .split_pc_i(split_addr_w),
-                .split_mask_i(branch_mask_i),
+                .split_i(warp_branch_w && branch_leaving_mask_i != '0),
+                .split_pc_i(branch_leaving_pc_i),
+                .split_mask_i(branch_leaving_mask_i),
 /*
                 .barr_sync_i(),
                 .barr_sync_total_o(),
@@ -294,7 +266,6 @@ module core_frontend
 
     always_ff @( posedge clk ) begin
         id_pc_r <= if_pc_w;
-        id_mask_r <= if_mask_w;
         id_warp_id_r <= if_warp_id_r;
     end
 
@@ -317,12 +288,14 @@ module core_frontend
 
     always_ff @( posedge clk ) begin
         ii_pc_r <= id_pc_r;
-        ii_mask_r <= id_mask_r;
         ii_warp_id_r <= id_warp_id_r;
         ii_instr_r <= id_instr_w;
     end
 
     // Instruction Issue
+
+    // The warp's path may have lost threads since the instruction was fetched.
+    assign ii_mask_w = u_thread_scheduler_mask_w[ii_warp_id_r];
 
     // - Sequence generation
 
@@ -383,7 +356,7 @@ module core_frontend
     // jump, so it may already sit in fetch and/or decode for the jump's warp;
     // drop it wherever it is.
     assign id_delay_slot_w = (ii_jump_w && id_warp_id_r == ii_warp_id_r) ||
-        (branch_complete_i && branch_type_i == BR_UNIFORM_ALL && id_warp_id_r == branch_warp_id_i);
+        (redirect_w && id_warp_id_r == branch_warp_id_i);
     assign ii_jump_addr_w = ii_pc_r + ii_instr_r.imm[RLEN-1:Z_PC];
 
     always_comb begin
@@ -414,8 +387,8 @@ module core_frontend
             // that a branch issuing in register access for one warp and a branch
             // resolving for another warp in the same cycle are both honoured.
             for (int w = 0; w < N_WARPS; w++) begin
-                if (ii_branching_w && ii_warp_id_r == warp_id_t'(w)) begin
-                    branching_r[w] <= 1'b1;   // a branch is now in register access for warp w
+                if (ii_handshake_w && ii_branching_w && ii_warp_id_r == warp_id_t'(w)) begin
+                    branching_r[w] <= 1'b1;   // warp w issues nothing until its branch is resolved
                 end else if (branch_complete_i && branch_warp_id_i == warp_id_t'(w)) begin
                     branching_r[w] <= 1'b0;   // warp w's branch resolved
                 end
@@ -447,17 +420,28 @@ module core_frontend
         ii_instr_r.rs3_used &&
         !(ii_instr_r.rs3_idx == 0 && ii_instr_r.rs3_regfile == REGFILE_SEL_I);
 
+    // Acquiring a register cancels the write that is still under way to it. That is
+    // right only if this instruction writes all the threads which that one does. After
+    // a split it does not: the threads of the other paths still need the older value.
+    // So, unless it has all threads of the warp, it waits for the older write.
+    assign sb_chk4_idx_o = ii_instr_r.rd_idx;
+    assign sb_chk4_regfile_o = ii_instr_r.rd_regfile;
+    assign sb_chk4_en_o = ii_stage_valid_r &&
+        ii_mask_w != '1 &&
+        ii_instr_r.rd_used &&
+        !(ii_instr_r.rd_idx == 0 && ii_instr_r.rd_regfile == REGFILE_SEL_I);
+
     assign ii_sb_busy_w = sb_chk1_busy_i ||
         sb_chk2_busy_i ||
-        sb_chk3_busy_i;
+        sb_chk3_busy_i ||
+        sb_chk4_busy_i;
 
     // -- Acquire
 
     assign sb_acq_idx_o = ii_instr_r.rd_idx;
     assign sb_acq_regfile_o = ii_instr_r.rd_regfile;
     assign sb_acq_seq_o = ii_seq_w;
-    assign sb_acq_en_o = ii_stage_valid_r &&
-        !ii_sb_busy_w &&
+    assign sb_acq_en_o = ii_handshake_w &&
         ii_instr_r.rd_used &&
         !(ii_instr_r.rd_idx == 0 && ii_instr_r.rd_regfile == REGFILE_SEL_I);
 
@@ -487,7 +471,7 @@ module core_frontend
     // -- Acquire
 
     logic hsb_acq_valid_w;
-    assign hsb_acq_valid_w = !ii_hsb_busy_w;
+    assign hsb_acq_valid_w = ii_handshake_w;
 
     always_comb begin
         hsb_acq_mask_o = '0;
@@ -505,18 +489,27 @@ module core_frontend
 
     assign hsb_acq_seq_o = ii_seq_w;
 
+    // - Room in the reorder buffer
+    //
+    // An instruction's place in it is its sequence number, so the number must not be
+    // used again before the instruction has left. One place always stays empty:
+    // otherwise, a full buffer would look like an empty one.
+    logic ii_rob_full_w;
+    assign ii_rob_full_w = seq_t'(ii_seq_w + 1'b1) == rob_head_i[ii_warp_id_r];
+
     // - Output to Middle-end
 
     always_comb begin
         me_valid_o = '0;
-        me_valid_o[ii_warp_id_r] = ii_stage_valid_r && !ii_sb_busy_w && !ii_hsb_busy_w;
+        me_valid_o[ii_warp_id_r] = ii_stage_valid_r && !ii_sb_busy_w && !ii_hsb_busy_w &&
+            !branching_r[ii_warp_id_r] && !ii_rob_full_w;
     end
 
     assign me_op_o = '{
         seq: ii_seq_w,
         instr: ii_instr_r,
         pc: ii_pc_r,
-        mask: ii_mask_r
+        mask: ii_mask_w
     };
 
 endmodule

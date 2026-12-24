@@ -43,8 +43,9 @@ project_sources = [
     "src/ram.sv",
     "src/scratchpad.sv",
     "src/sim__instr_formatter.sv",
+    "src/simd_divsqrt.sv",
 ]
 
 # The files of the Bender checkouts, matched by the end of their path. The
 # middle end has the FPU in it, so it needs all of them.
-bender_sources = [".sv"]
+bender_sources = [".sv", ".v"]

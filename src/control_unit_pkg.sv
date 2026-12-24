@@ -18,8 +18,10 @@ package control_unit_pkg;
 		HAZARDS_CK
 	} hazards_e;
 
-	typedef enum logic {
-		CSRR_SRC_FFLAGS
+	typedef enum logic [1:0] {
+		CSRR_SRC_FFLAGS,
+		CSRR_SRC_WARPID,
+		CSRR_SRC_THRID
 	} csrr_src_e;
 
 	typedef enum logic {

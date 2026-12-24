@@ -50,11 +50,11 @@ module core_middleend
 
     // TODO: If I ever switch to true OoO, these have to be moved to the commit stage.
     output logic branch_complete_o,
-    output simd_mask_t branch_mask_o,
-    output branch_type_e branch_type_o,
     output warp_id_t branch_warp_id_o,
-    output pc_t branch_pc_o,
+    output logic branch_taken_o,
     output pc_t branch_target_o,
+    output simd_mask_t branch_leaving_mask_o,
+    output pc_t branch_leaving_pc_o,
 
     // FIXME: There is probably a better way to deal with this.
     input wire fpnew_pkg::status_t [N_WARPS-1:0][N_THREADS-1:0] fflags_i
@@ -588,11 +588,11 @@ module core_middleend
     	.in_operation_i (fu_in_operation_w),
         .out_result_o   (fu_result_w[FUNCTION_UNIT_BJU]),
         .branch_complete_o(branch_complete_o),
-        .branch_mask_o(branch_mask_o),
-        .branch_type_o(branch_type_o),
         .branch_warp_id_o(branch_warp_id_o),
-        .branch_pc_o(branch_pc_o),
-        .branch_target_o(branch_target_o)
+        .branch_taken_o(branch_taken_o),
+        .branch_target_o(branch_target_o),
+        .branch_leaving_mask_o(branch_leaving_mask_o),
+        .branch_leaving_pc_o(branch_leaving_pc_o)
     );
 
 endmodule

@@ -48,10 +48,6 @@ module {module_name}
     {imm_type_t} imm_type_w;
 
     immediate_decoder u_imm(
-`ifndef SYNTHESIS
-        .sim__pc_i(pc_i),
-        .sim__runasserts_i(sim__runasserts_i),
-`endif
         .undec_instr32_i(undec_instr32_i),
         .imm_type_i(imm_type_w),
         .imm_o(instr_o.imm)

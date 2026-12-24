@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import Enum
 from struct import pack
 
@@ -42,7 +43,7 @@ class Kind(Enum):
 WEIGHTS = {
     Kind.INTEGER: 45,
     Kind.JUMP: 5,
-    Kind.BRANCH: 8,
+    Kind.BRANCH: 12,
     Kind.MEMORY: 20,
     Kind.FLOAT: 25,
     Kind.DIVISION: 5,
@@ -180,13 +181,23 @@ def fmv_w_x(rd: int, rs1: int) -> int:
 # -----------------------------------------------------------------------------
 
 
-def random_kernel(seed: int, kinds: set[Kind]) -> bytes:
-    """The image of a random legal kernel with these kinds of instructions.
+@dataclass(frozen=True)
+class Kernel:
+    """A kernel, and how many instructions of it are worth running."""
+
+    image: bytes
+    budget: int  # a warp that has executed this many is in the endless loop
+
+
+def random_kernel(seed: int, kinds: set[Kind]) -> Kernel:
+    """A random legal kernel with these kinds of instructions.
 
     The same seed always gives the same kernel.
     """
-    words = Generator(random.Random(seed), kinds).kernel()
-    return pack(f"<{len(words)}I", *words)
+    generator = Generator(random.Random(seed), kinds)
+    words = generator.kernel()
+    budget = len(words) + generator.repeated + 1
+    return Kernel(pack(f"<{len(words)}I", *words), budget)
 
 
 class Generator:
@@ -195,6 +206,7 @@ class Generator:
     def __init__(self, rng: random.Random, kinds: set[Kind]) -> None:
         self.rng = rng
         self.kinds = [kind for kind in Kind if kind in kinds]
+        self.repeated = 0  # how many instructions the loops repeat
 
         # A kernel that uses few registers waits for its own results all the
         # time, and one that uses many has many instructions under way.
@@ -302,12 +314,18 @@ class Generator:
 
     def without_branch(self) -> list[int]:
         """A piece that ends where it is expected to, and leaves COUNT alone."""
-        return self.piece([kind for kind in self.kinds if kind != Kind.BRANCH])
+        others = [kind for kind in self.kinds if kind != Kind.BRANCH]
+        return self.piece(others or [Kind.INTEGER])
 
     def jump(self) -> list[int]:
-        """A jump over a piece, which must not run."""
-        over = self.integer()
-        return [j_type(self.x(), 4 * (len(over) + 1)), *over]
+        """A jump over a piece, then one back to it, and then on.
+
+        What follows a jump must not run until something jumps there.
+        """
+        body = self.integer()
+        over = j_type(self.x(), 4 * (len(body) + 2))
+        back = j_type(self.x(), -4 * (len(body) + 1))
+        return [over, *body, j_type(self.x(), 8), back]
 
     def branch(self) -> list[int]:
         """A loop, or a branch over a piece.
@@ -316,21 +334,25 @@ class Generator:
         agree with it (golden/spec/EXECUTION-MODEL.md §2). The others wait for
         good, so only few branches may part them.
         """
-        body = self.without_branch()
+        body = self.without_branch() if self.rng.randrange(8) else []
         after = 4 * (len(body) + 1)
         condition = self.rng.choice((0, 1, 4, 5, 6, 7))  # beq bne blt bge bltu bgeu
         a, b = self.two_nonzero_x()
         match self.rng.randrange(10):
             case 0 | 1 | 2 | 3:
                 times = self.rng.randrange(1, 6)
-                back = [addi(COUNT, COUNT, -1), b_type(1, COUNT, 0, -after)]
-                return [addi(COUNT, 0, times), *body, *back]
+                loop = [*body, addi(COUNT, COUNT, -1), b_type(1, COUNT, 0, -after)]
+                self.repeated += (times - 1) * len(loop)
+                return [addi(COUNT, 0, times), *loop]
             case 4 | 5 | 6 | 7:  # every thread has the same two numbers
                 compared = li(a, self.rng.choice(INTEGERS))
                 compared += li(b, self.rng.choice(INTEGERS))
-            case _:
-                compared = [xori(a, THREAD, self.rng.randrange(32))]
-                compared += [addi(b, 0, self.rng.randrange(32))]
+            case _:  # every thread has another one, and half of them are negative
+                compared = [xori(a, THREAD, self.rng.randrange(32)), slli(a, a, 27)]
+                compared += [lui(b, self.rng.randrange(32) << 27)]
+                # The piece also runs right before the threads part. What it wrote
+                # there has to reach the threads that do not run it again.
+                compared += body
         return [*compared, b_type(condition, a, b, after), *body]
 
     def memory(self) -> list[int]:

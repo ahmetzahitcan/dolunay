@@ -20,11 +20,11 @@ module fu_bju
 
     // TODO: If I ever switch to true OoO, these have to be moved to the commit stage.
     output logic branch_complete_o,
-    output simd_mask_t branch_mask_o,
-    output branch_type_e branch_type_o,
     output warp_id_t branch_warp_id_o,
-    output pc_t branch_pc_o,
-    output pc_t branch_target_o
+    output logic branch_taken_o,
+    output pc_t branch_target_o,
+    output simd_mask_t branch_leaving_mask_o,
+    output pc_t branch_leaving_pc_o
 );
 
     fu_operation_s operation_w;
@@ -84,28 +84,38 @@ module fu_bju
         endcase
     end
 
-    // Only the threads that are active for this operation matter, so mask the
-    // per-thread comparison results with the operation's active thread mask.
-    // Doing the classification here (rather than in the front-end) guarantees
-    // it uses the mask the branch itself executed with, which is not
-    // necessarily the mask currently sitting in the decode stage.
-    simd_mask_t taken_mask_w;
-    assign taken_mask_w = branch_mask_w & operation_w.mask;
-
-    branch_type_e branch_type_w;
+    // A path goes where its leader goes, which is the lowest thread it has. The
+    // threads that go elsewhere leave the path. If the target is the next
+    // instruction, nobody does.
+    logic leader_taken_w;
     always_comb begin
-        branch_type_w = BR_DIVERGENT;
-        if (taken_mask_w == operation_w.mask) branch_type_w = BR_UNIFORM_ALL;
-        if (taken_mask_w == '0) branch_type_w = BR_UNIFORM_NONE;
+        leader_taken_w = '0;
+        for (int i = N_THREADS-1; i >= 0; i--) begin
+            if (operation_w.mask[i]) leader_taken_w = branch_mask_w[i];
+        end
     end
 
-    assign branch_complete_o = operation_strobe_w && branch_w;
-    assign branch_mask_o = taken_mask_w;
-    assign branch_type_o = branch_type_w;
+    pc_t target_w;
+    assign target_w = operation_w.pc + operation_w.instr.imm[RLEN-1:Z_PC];
 
-    assign branch_warp_id_o = operation_w.warp_id;
-    assign branch_pc_o      = operation_w.pc;
-    assign branch_target_o  = operation_w.pc + operation_w.instr.imm[RLEN-1:Z_PC];
+    assign branch_complete_o = operation_strobe_w && branch_w;
+    assign branch_warp_id_o  = operation_w.warp_id;
+    assign branch_taken_o    = leader_taken_w;
+    assign branch_target_o   = target_w;
+
+    assign branch_leaving_mask_o = target_w == link_address_w ? '0 :
+        operation_w.mask & (leader_taken_w ? ~branch_mask_w : branch_mask_w);
+    assign branch_leaving_pc_o   = leader_taken_w ? link_address_w : target_w;
+
+    `ifndef SYNTHESIS
+    // Not checked in the decoder, because it also sees words that never execute.
+    always_ff @(posedge clk) begin
+        if (rst_n && operation_strobe_w && (!branch_w || |(branch_mask_w & operation_w.mask))) begin
+            assert (operation_w.instr.imm[Z_PC-1:0] == 0)
+                else $error("PC=%0d: Jump or branch to a misaligned target", operation_w.pc);
+        end
+    end
+    `endif
 
     assign result_w = '{
         seq: operation_w.seq,

@@ -47,6 +47,8 @@ module fu_csru
         for(int i = 0; i < N_THREADS; i++) begin
             unique case (operation_w.instr.csrr_src)
                 CSRR_SRC_FFLAGS: wb_result_w[i] = {{(RLEN-$bits(fpnew_pkg::status_t)){1'b0}}, fflags_i[operation_w.warp_id][i]};
+                CSRR_SRC_WARPID: wb_result_w[i] = RLEN'(operation_w.warp_id);
+                CSRR_SRC_THRID:  wb_result_w[i] = RLEN'(i);
             endcase
         end
     end
