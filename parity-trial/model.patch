@@ -1,0 +1,69 @@
+diff --git a/golden/model/src/geometry.rs b/golden/model/src/geometry.rs
+index ab9f77e..724bc90 100644
+--- a/golden/model/src/geometry.rs
++++ b/golden/model/src/geometry.rs
+@@ -8,7 +8,7 @@
+ pub const THREADS_PER_WARP: usize = 32;
+ 
+ // Warps per machine. Placeholder.
+-pub const WARPS_PER_MACHINE: usize = 32;
++pub const WARPS_PER_MACHINE: usize = 8;
+ 
+ /// How many signal IDs there are, 0 to this minus one. Provisional
+ /// (spec/RACES.md §3.1, §6.1).
+diff --git a/golden/model/src/lib.rs b/golden/model/src/lib.rs
+index ba3d6b9..44113fd 100644
+--- a/golden/model/src/lib.rs
++++ b/golden/model/src/lib.rs
+@@ -20,9 +20,7 @@ pub mod observation;
+ 
+ #[cfg(test)]
+ mod naive_races;
+-#[cfg(test)]
+-mod random;
++pub mod random;
+ #[cfg(test)]
+ mod random_tests;
+-#[cfg(test)]
+-mod test_code;
++pub mod test_code;
+diff --git a/golden/model/src/machine.rs b/golden/model/src/machine.rs
+index 519a6d4..60ef404 100644
+--- a/golden/model/src/machine.rs
++++ b/golden/model/src/machine.rs
+@@ -66,8 +66,7 @@ impl Machine {
+ 
+     /// Tests use it to give threads different state; the machine has no
+     /// per-thread input yet.
+-    #[cfg(test)]
+-    pub(crate) fn warp_mut(&mut self, warp_id: usize) -> &mut Warp {
++    pub fn warp_mut(&mut self, warp_id: usize) -> &mut Warp {
+         assert!(warp_id < WARPS_PER_MACHINE, "Invalid warp ID!");
+         &mut self.warps[warp_id]
+     }
+@@ -87,8 +86,7 @@ impl Machine {
+     /// Runs as [`Machine::run`] does, and shows `watch` each instruction
+     /// before its turn, with its warp's ID: the one that ends the run too,
+     /// unless evaluating it is what finds it illegal.
+-    #[cfg(test)]
+-    pub(crate) fn run_watched(
++    pub fn run_watched(
+         self, schedule: &mut impl Schedule, mut watch: impl FnMut(usize, &Step),
+     ) -> (Outcome, Inspector) {
+         self.run_turns(schedule, |machine, warp_id| {
+diff --git a/golden/model/src/warp.rs b/golden/model/src/warp.rs
+index c59ab58..160d016 100644
+--- a/golden/model/src/warp.rs
++++ b/golden/model/src/warp.rs
+@@ -247,6 +247,11 @@ enum Control {
+ }
+ 
+ impl Step {
++    /// What the instruction does to each thread's registers.
++    pub fn effects(&self) -> &[(usize, Vec<Effect>)] {
++        &self.effects
++    }
++
+     /// Every access the instruction makes to memory (spec/RACES.md §2).
+     pub fn accesses(&self) -> &[Access] {
+         &self.accesses
