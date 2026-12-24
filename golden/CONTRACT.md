@@ -1,7 +1,7 @@
 # Golden Model Contract
 
 **Status: authoritative for everything under `golden/`.** Written 2026-11-04;
-amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14, 2026-12-16, 2026-12-18, 2026-12-19, 2026-12-21 and 2026-12-23 for the redesign. History is in
+amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14, 2026-12-16, 2026-12-18, 2026-12-19, 2026-12-21, 2026-12-23 and 2026-12-24 for the redesign. History is in
 git.
 
 This file says what the golden model *is*, what it must guarantee, and what it is
@@ -27,14 +27,13 @@ report*, never something to reconcile by editing either side from here.
 ## 1. What the model is
 
 An executable, **functional** reference model of the Dolunay SIMT/ITS machine.
-Not cycle-accurate; it does not model microarchitecture. Three jobs, in priority
+Not cycle-accurate; it does not model microarchitecture. Two jobs, in priority
 order:
 
 | # | Job | What "correct" means |
 |---|-----|----------------------|
-| G1 | Verify the kernels | A kernel is valid: it does nothing illegal, and it produces its intended output (below). |
+| G1 | Verify the kernels | A kernel is valid: it does nothing illegal. One run checks that for its input, in every interleaving of the warps (`spec/RACES.md` §5.2). Whether it computes the right result is not the model's job. |
 | G2 | Verify the machine | The RTL executes what the spec says. Checked by running a kernel on both and comparing their observations (§4). |
-| G3 | Profile the kernels | A dynamic instruction histogram and a memory-access trace good enough to answer "is extension X worth implementing?". |
 
 How it is built: the model executes the spec literally, one step of the active
 path at a time. It is a program of its own, written in Rust; the code is
@@ -53,11 +52,6 @@ when it produces it.
 No order within one lockstep instruction is observable: its threads either all
 load or all store, stores to overlapping bytes are **illegal**, and the
 instruction is atomic to every observer outside the warp (§2).
-
-A kernel's **output** is defined by its **output descriptor**: the memory
-regions that hold its result, with integers compared bitwise, floats within a
-stated tolerance, and fields that count only when a condition on other fields
-holds. How the run ends (§4 `termination`) is always part of the output.
 
 ### Guarantees the model must satisfy
 
@@ -186,7 +180,6 @@ detail, stop and ask for that detail to be written into this file *first*.
 |---|---|---|
 | Warps per machine | How many warps exist; every kernel's indices | defined in one place; no other code assumes its value |
 | Synchronisation details: the instructions within a warp, and whether they may read threads outside the active path | What kernels can express | `spec/` |
-| Output descriptor: format, tolerance metric for floats (ULP, absolute, relative), NaN and signed zero | What "same output" means | the kernel corpus |
 | DMA: strided and two-dimensional transfers, and the layout of a handle | What kernels can move between the memories; how a warp computes another's handle | `spec/MEMORY.md` §6 |
 | Signals: how many IDs and the width of a count (provisionally 32 and 16 bits), and whether a count wraps | What kernels can express | `spec/RACES.md` §6.1 |
 | How the timing CSRs (`cycle`, `time`, `instret`, the HPM counters) work in this variant | What kernels can measure on the machine | `spec/` |
@@ -319,15 +312,9 @@ lowest-ID warp's latest. If a `wait` is refused, they name the two `sig`s: the
 lowest-numbered later one that breaks the rule, preceded by the lowest-numbered
 of the first *t* that does not happen before it.
 
-How an observation is compared depends on what it is compared with:
-
-- **The model against the RTL (G2):** the whole architectural state must match
-  **bitwise** — every line above, floats included. What the model shows no value
-  for is not compared.
-- **A run against the kernel's intended output (G1):** only the kernel's
-  **output** is compared — `termination`, and the regions its output descriptor
-  names, under the descriptor's rules. Lines the descriptor does not cover are
-  diagnostics.
+The model and the RTL (G2) must agree **bitwise** on the whole architectural
+state: every line above, floats included. What the model shows no value for is
+not compared.
 
 Memory dumps are ranges, not whole spaces. Per-thread regions, if the new
 variant keeps any, are dumped per thread in thread order.
@@ -410,7 +397,6 @@ Use these words with these meanings, and do not resurrect retired ones:
 | **agent** | A warp, whose active path executes. Warps run in any interleaving; a transfer is not an agent: it takes no turns. |
 | **signal** | A count named by an ID, which `sig` adds one to and `wait` waits on until it reaches a target (`spec/RACES.md` §3.1). |
 | **TBD**, **illegal** | The spec's words for a gap, and for something software must not do ([`spec/README.md`](spec/README.md#terminology)). The spec leaves nothing *unspecified* (§1). |
-| **output descriptor** | What a kernel declares as its output, and how each part is compared. |
 | **scratchpad** | The new memory hierarchy's on-core storage; banked, DMA-fed. |
 | **barrier** | A rendezvous object for the paths of a warp: a pair of words in memory, identified by its address (`spec/BARRIERS.md`). |
 | **observation** | The dump in §4: the only thing exchanged between implementations. |
