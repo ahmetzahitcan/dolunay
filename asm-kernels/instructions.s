@@ -31,5 +31,5 @@
 .endm
 
 .macro wdone
-    slti x0, x0, 0
+    .insn i 0x0b, 0x0, x0, x0, 0x0
 .endm

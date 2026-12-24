@@ -1,0 +1,77 @@
+diff --git a/src/core_frontend.sv b/src/core_frontend.sv
+index f8a5534..87bdc3d 100644
+--- a/src/core_frontend.sv
++++ b/src/core_frontend.sv
+@@ -170,7 +170,7 @@ module core_frontend
+     assign if_pc_w = u_thread_scheduler_pc_w[if_warp_id_r];
+     assign if_mask_w = u_thread_scheduler_mask_w[if_warp_id_r];
+ 
+-    assign if_delay_slot_w = (is_jump_w && if_warp_id_r == is_warp_id_r) ||
++    assign if_delay_slot_w = (is_handshake_w && is_jump_w && if_warp_id_r == is_warp_id_r) ||
+         (branch_complete_i && branch_type_i == BR_UNIFORM_ALL && if_warp_id_r == branch_warp_id_i);
+ 
+     logic split_w;
+@@ -249,7 +249,7 @@ module core_frontend
+ 
+             pc_t pc_next_w;
+             always_comb begin
+-                if (is_stage_valid_r && is_jump_w && is_warp_id_r == I) begin
++                if (is_handshake_w && is_jump_w && is_warp_id_r == I) begin
+                     pc_next_w = is_jump_addr_w;
+                 end else if (if_stage_valid_r && if_warp_id_r == I) begin
+                     pc_next_w = pc_p1_rollback_table_w[rollback_table_idx_w];
+@@ -382,7 +382,7 @@ module core_frontend
+     // JAL redirects in register access. Its fall-through is fetched after the
+     // jump, so it may already sit in fetch and/or decode for the jump's warp;
+     // drop it wherever it is.
+-    assign id_delay_slot_w = (is_jump_w && id_warp_id_r == is_warp_id_r) ||
++    assign id_delay_slot_w = (is_handshake_w && is_jump_w && id_warp_id_r == is_warp_id_r) ||
+         (branch_complete_i && branch_type_i == BR_UNIFORM_ALL && id_warp_id_r == branch_warp_id_i);
+     assign is_jump_addr_w = is_pc_r + is_instr_r.imm[RLEN-1:Z_PC];
+ 
+@@ -456,8 +456,7 @@ module core_frontend
+     assign sb_acq_idx_o = is_instr_r.rd_idx;
+     assign sb_acq_regfile_o = is_instr_r.rd_regfile;
+     assign sb_acq_seq_o = is_seq_w;
+-    assign sb_acq_en_o = is_stage_valid_r &&
+-        !is_sb_busy_w &&
++    assign sb_acq_en_o = is_handshake_w &&
+         is_instr_r.rd_used &&
+         !(is_instr_r.rd_idx == 0 && is_instr_r.rd_regfile == REGFILE_SEL_I);
+ 
+@@ -487,7 +486,7 @@ module core_frontend
+     // -- Acquire
+ 
+     logic hsb_acq_valid_w;
+-    assign hsb_acq_valid_w = !is_hsb_busy_w;
++    assign hsb_acq_valid_w = is_handshake_w;
+ 
+     always_comb begin
+         hsb_acq_mask_o = '0;
+diff --git a/src/fu_fpnew.sv b/src/fu_fpnew.sv
+index 7117139..eb13d75 100644
+--- a/src/fu_fpnew.sv
++++ b/src/fu_fpnew.sv
+@@ -197,7 +197,8 @@ module fu_fpnew
+     fpnew_top #(
+         .Features       (FPU_FEATURES),
+         .Implementation (FPU_IMPLEMENTATION),
+-        .TagType        ( tag_s )
++        .TagType        ( tag_s ),
++        .TrueSIMDClass  ( 1 )
+     ) u_fpu (
+     	.clk_i         (clk),
+     	.rst_ni        (rst_n),
+diff --git a/src/immediate_decoder.sv b/src/immediate_decoder.sv
+index bf84d30..f5e100a 100755
+--- a/src/immediate_decoder.sv
++++ b/src/immediate_decoder.sv
+@@ -27,7 +27,7 @@ module immediate_decoder
+                 assert (~sim__runasserts_i || imm_o[Z_PC-1:0] == 0) else $error("PC=%0d: Branch immediate is not aligned to PC_ALIGN", sim__pc_i);
+                 `endif
+             end
+-            /*IMM_TYPE_S: imm_o = {{RLEN-12{sign}}, undec_instr32_i[31:25], undec_instr32_i[11:7]};*/
++            IMM_TYPE_S: imm_o = {{RLEN-12{sign}}, undec_instr32_i[31:25], undec_instr32_i[11:7]};
+             IMM_TYPE_J: begin
+                 imm_o = {{RLEN-20{sign}}, undec_instr32_i[19:12], undec_instr32_i[20], undec_instr32_i[30:21], 1'b0};
+                 `ifndef SYNTHESIS // INFO: This ifndef is necessary because assert depends on sim__runasserts_i

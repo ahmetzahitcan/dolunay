@@ -22,11 +22,21 @@ replacement for it.
 | `pytb/` | the cocotb testbenches — one folder per testbench |
 | `control_unit/` | the control-unit generator (`cugen` package) and its tests |
 | `asm-kernels/`, `ss/` | RISC-V assembly kernels and the bare-metal runtime |
+| `golden/` | the golden model: what the machine should do, as a program |
 | `Bender.yml` | the manifest; `bender script flist` lists the sources |
 
 `src/control_unit.sv` and `src/control_unit_pkg.sv` are **generated** from
 `control_unit/control_unit.csv` by `control_unit/generate.py`. Do not edit
 them by hand — change the CSV or the generator and regenerate.
+
+### The golden model
+
+- **Working under `golden/`:** read [`golden/AGENTS.md`](golden/AGENTS.md) and
+  [`golden/CONTRACT.md`](golden/CONTRACT.md) before your first edit. The golden
+  model is the reference for the machine; this repository's RTL is evidence about
+  a previous variant, not a specification.
+- **When the RTL and the model disagree,** the RTL is what changes. Never change
+  the model to match it; if the model itself looks wrong, ask the maintainer.
 
 ---
 
@@ -263,6 +273,9 @@ The conventions below are what the testbenches follow:
 - Do not reformat code you are not otherwise changing. The tree has mixed
   indentation in places; leave it alone unless the file is yours.
 - Do not commit or push unless asked.
+- Keep build outputs, caches and simulator working directories **off** the
+  OneDrive path: spaces break GNU Make, and sync daemons break relative-path
+  resolution.
 - Say what you ran. If a test could not be run, say so — a claim of "passes"
   that was not verified is worse than no claim.
 - When something is unclear or a convention does not cover the case, prefer

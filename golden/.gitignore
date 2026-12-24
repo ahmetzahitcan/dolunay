@@ -1,0 +1,13 @@
+# Generated outputs of the golden model. Paths are relative to this directory.
+# Add entries here rather than editing the root .gitignore, which describes what
+# the rest of the repository ignores.
+
+# Working directories and logs.
+build/
+*.log
+
+# Cargo's build directory, next to model/Cargo.toml.
+model/target/
+
+# Emacs lock files, made while a buffer has unsaved changes.
+.#*

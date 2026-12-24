@@ -28,3 +28,9 @@ dump.vcd
 # The Python virtualenv of the project
 .venv
 .Xil/
+
+# What the kernels' scripts build
+irom.coe
+irom.mem
+ss/a.out
+ss/kernel.bin
