@@ -1,9 +1,10 @@
-//! RISC-V and Dolunay instruction words for tests that write programs. For
-//! tests only; the decoder's own tests check it against other words.
+//! Instruction words, RISC-V's and Dolunay's, for tests that write programs: the
+//! other direction of `decode` in `control_unit.rs`. For tests only.
+//!
+//! The first test below checks each word here against `decode`. A mistake made in
+//! both files would not show there, so the decoder's own tests use words encoded
+//! by hand.
 
-use std::rc::Rc;
-
-use crate::address_space::{AddressSpace, ROM_SIZE};
 use crate::geometry::SCRATCHPAD_BASE;
 
 pub const CSRR_X5_XWARPID: u32 = 0xCC0022F3; // csrrs x5, xwarpid, x0
@@ -129,15 +130,6 @@ pub fn dma_get(rd: u32, rs1: u32, rs2: u32, rs3: u32) -> u32 {
 }
 pub fn dma_put(rd: u32, rs1: u32, rs2: u32, rs3: u32) -> u32 {
     transfer(1, rd, rs1, rs2, rs3)
-}
-
-/// An address space whose ROM holds `words` from address 0.
-pub fn rom_of(words: &[u32]) -> AddressSpace {
-    let mut rom = [0; ROM_SIZE];
-    for (i, w) in words.iter().enumerate() {
-        rom[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
-    }
-    AddressSpace::new(Rc::new(rom))
 }
 
 #[test]

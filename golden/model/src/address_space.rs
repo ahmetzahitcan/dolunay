@@ -144,8 +144,8 @@ pub struct AddressSpace {
     barriers: BTreeMap<u32, usize>,
 }
 
-/// The little-endian word at `offset` (RISC-V unprivileged ISA, "Memory").
-/// The value of `bytes`, least significant first.
+/// The value of `bytes`, least significant first (RISC-V unprivileged ISA,
+/// "Memory").
 fn little_endian(bytes: impl Iterator<Item = u8>) -> u32 {
     bytes.enumerate().fold(0, |value, (i, b)| value | (b as u32) << (8 * i))
 }
@@ -317,6 +317,17 @@ impl AddressSpace {
             },
         }
     }
+}
+
+/// An address space for tests, whose ROM holds `words` from address 0 and zeros
+/// after them.
+#[cfg(test)]
+pub(crate) fn rom_of(words: &[u32]) -> AddressSpace {
+    let mut rom = [0; ROM_SIZE];
+    for (i, w) in words.iter().enumerate() {
+        rom[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    AddressSpace::new(Rc::new(rom))
 }
 
 #[cfg(test)]

@@ -53,9 +53,8 @@ pub enum Shared {
 enum Role {
     /// A load.
     ReadOnly,
-    /// A store, or an atomic access that returns the old value.
-    /// if `exempt` is not None; the atomic operations of kind `exempt`
-    /// do not trigger a race so long as they have the same exemption.
+    /// A store or an atomic access. `exempt` is the operation of an atomic access
+    /// that discards the old value: two of the same operation do not conflict.
     ReadWrite{ exempt: Option<AtomicOp>},
 }
 
@@ -404,15 +403,16 @@ impl RaceChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address_space::rom_of;
+    use crate::encode::{
+        self, add, addi, binit, bne, dma_get, sig, wait, ADD, CSRR_X5_XWARPID, CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD, OR,
+        SLLI_X11_X6_2, WDONE,
+    };
     use crate::geometry::{SCRATCHPAD_BASE, THREADS_PER_WARP};
     use crate::inspector::Inspector;
     use crate::machine::{Machine, Outcome};
     use crate::naive_races;
     use crate::schedule::Schedule;
-    use crate::test_code::{
-        self, add, addi, binit, bne, dma_get, rom_of, sig, wait, ADD, CSRR_X5_XWARPID, CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD,
-        OR, SLLI_X11_X6_2, WDONE,
-    };
 
     // The registers the prelude sets, each thread's own.
     const WORDS: u32 = 11; // the thread's word: SCRATCHPAD_BASE + 4 * xthrid
@@ -420,19 +420,19 @@ mod tests {
 
     /// Loads into x7.
     fn lw(rs1: u32, imm: i32) -> u32 {
-        test_code::lw(7, rs1, imm)
+        encode::lw(7, rs1, imm)
     }
     /// Stores x5, the warp's ID.
     fn sw(rs1: u32, imm: i32) -> u32 {
-        test_code::sw(5, rs1, imm)
+        encode::sw(5, rs1, imm)
     }
     fn sb(rs1: u32, imm: i32) -> u32 {
-        test_code::sb(5, rs1, imm)
+        encode::sb(5, rs1, imm)
     }
     /// `wamo.<op> rd, x5, (x10)`: every thread's operand is its warp's ID, on
     /// the first word of the scratchpad.
     fn wamo(funct7: u32, rd: u32) -> u32 {
-        test_code::wamo(funct7, rd, 5, 10)
+        encode::wamo(funct7, rd, 5, 10)
     }
 
     /// A machine whose warp w executes `programs[w]` and then `wdone`, and

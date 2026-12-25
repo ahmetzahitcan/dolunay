@@ -1,5 +1,9 @@
 use crate::{geometry::THREADS_PER_WARP, illegal::Illegal, int_utils::extract_alignment, thread::Thread};
 
+// A barrier holds each set of threads as a mask in one word, bit t for thread
+// t (spec/BARRIERS.md §1, §6.6).
+const _: () = assert!(THREADS_PER_WARP <= 32, "a barrier's masks are one word each");
+
 /// How a path splits after an instruction: by its threads' next PCs
 /// (CONTRACT.md §2, "Execution"). [`Path::eval_split`] computes it without
 /// changing the path, and [`Path::commit_split`] applies it.
@@ -187,12 +191,28 @@ impl Path {
         self.threads.iter_mut().find(|t| t.thread_id == thread_id).map(Box::as_mut)
     }
 
+    /// The path's threads, in the order it holds them. In a warp that is the order
+    /// of ID, and [`Warp::eval`](crate::warp::Warp::eval) relies on it to find the
+    /// first offender: a new warp's path has it, a split keeps it, and
+    /// [`Path::combine`] restores it. [`Path::new`] takes the threads in any order.
     pub fn threads(&self) -> impl Iterator<Item = &Thread> {
         self.threads.iter().map(Box::as_ref)
     }
 
     pub fn threads_mut(&mut self) -> impl Iterator<Item = &mut Thread> {
         self.threads.iter_mut().map(Box::as_mut)
+    }
+
+    /// The IDs of the path's threads, ascending.
+    pub(crate) fn thread_ids(&self) -> Vec<usize> {
+        let mut thread_ids: Vec<usize> = self.threads().map(|t| t.thread_id).collect();
+        thread_ids.sort();
+        thread_ids
+    }
+
+    /// The path's threads as a barrier's mask (spec/BARRIERS.md §1).
+    pub(crate) fn thread_mask(&self) -> u32 {
+        self.threads().fold(0, |mask, t| mask | 1 << t.thread_id)
     }
 }
 
@@ -204,7 +224,8 @@ mod tests {
         Path::new(pc, thread_ids.iter().map(|&tid| Box::new(Thread::new(tid))).collect())
     }
 
-    fn thread_ids(path: &Path) -> Vec<usize> {
+    /// The IDs in the order the path holds the threads, unlike [`Path::thread_ids`].
+    fn ids_as_held(path: &Path) -> Vec<usize> {
         path.threads().map(|t| t.thread_id).collect()
     }
 
@@ -230,7 +251,7 @@ mod tests {
         assert_eq!(paths.len(), THREADS_PER_WARP.min(3));
         for (i, p) in paths.iter().enumerate() {
             assert_eq!(p.pc(), 0x40 - 4 * i as u32);
-            assert_eq!(thread_ids(p), (i..THREADS_PER_WARP).step_by(3).collect::<Vec<_>>());
+            assert_eq!(ids_as_held(p), (i..THREADS_PER_WARP).step_by(3).collect::<Vec<_>>());
         }
     }
 

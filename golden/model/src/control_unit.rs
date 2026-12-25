@@ -494,7 +494,8 @@ pub fn decode(w: u32) -> Option<Instruction> {
 #[cfg(test)]
 mod tests {
     // The words below are encoded by hand from the RISC-V unprivileged ISA's
-    // instruction formats; they test what control_unit.rs makes of them.
+    // instruction formats; they test what control_unit.rs makes of them. The words
+    // of encode.rs would not do: a mistake made in both files would not show.
 
     use super::Instruction::*;
     use super::*;

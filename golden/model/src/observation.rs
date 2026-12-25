@@ -163,8 +163,9 @@ fn lines(items: impl IntoIterator<Item = String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address_space::rom_of;
+    use crate::encode::{addi, bne, sig, CSRR_X6_XTHRID};
     use crate::illegal::Illegal;
-    use crate::test_code::{addi, bne, rom_of, sig, CSRR_X6_XTHRID};
 
     const LAST_WARP: usize = WARPS_PER_MACHINE - 1;
     const LAST_THREAD: usize = THREADS_PER_WARP - 1;

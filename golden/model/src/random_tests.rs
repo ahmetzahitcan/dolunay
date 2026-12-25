@@ -26,17 +26,18 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
+use crate::address_space::rom_of;
 use crate::control_unit::decode;
+use crate::encode::*;
 use crate::geometry::{SIGNALS_PER_MACHINE, THREADS_PER_WARP, WARPS_PER_MACHINE};
 use crate::illegal::Illegal;
 use crate::machine::{Machine, Outcome};
 use crate::naive_races;
 use crate::random::Random;
 use crate::schedule::{RoundRobin, Schedule};
-use crate::test_code::*;
 
 // REG_*: the numbers of the registers a kernel uses, beside x20 and x21, which the
-// words of `sig` and `wait` use. The words in test_code.rs that set x5, x6, x10
+// words of `sig` and `wait` use. The words in encode.rs that set x5, x6, x10
 // and x11 fix those four.
 
 // Set once, before a warp's program starts:

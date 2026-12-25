@@ -22,7 +22,6 @@ choices an agent made on the way. When something is not settled, ask (§5).
 | [`spec/`](spec/) | Dolunay's specification documents: the ISA, the execution model, atomic accesses, barriers and races between warps, approved with TBD sections | **authoritative** once approved; a draft is not |
 | [`README.md`](README.md) | orientation, status, how to build and run, what to do next | informative |
 | [`FINDINGS.md`](FINDINGS.md) | disagreements and defects found outside `golden/`, to be reported | informative; append to it |
-| [`paper/`](paper/) | notes for a paper on the model, in Org | informative; a claim or number there says where it comes from |
 
 The previous variant's design documents and the redesign's working papers are
 in git history only. They are not inputs: nothing in them holds unless
@@ -217,8 +216,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   - `src/random.rs`, for tests only: the random numbers of the random kernels,
     and why the generator is our own. A seed must keep its meaning, so a change
     there changes every kernel.
-  - `src/test_code.rs`, for tests only: the instruction words that tests write
-    programs with.
+  - `src/encode.rs`, for tests only: the other direction of `decode`, the
+    instruction words that tests write programs with.
   - `src/geometry.rs`: the one place geometry is defined (§4): threads per
     warp (32, `CONTRACT.md` §2); warps per machine, the initial PC, the
     number of signal IDs, the width of a signal's count, the bits that a
@@ -287,7 +286,7 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
 - Comments explain *why*, or cite the spec section they encode. No comment that
   restates the code.
 - Every generated file carries its generator and a "do not edit" line.
-- Markdown here, except in `paper/`: one topic per file, a status line at the top of anything that
+- Markdown here: one topic per file, a status line at the top of anything that
   is not authoritative, relative links, and no machine-local paths.
 - Say *thread*, never *lane*, and *host thread* for an operating-system thread.
 

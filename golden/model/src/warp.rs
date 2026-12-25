@@ -1,4 +1,4 @@
-use crate::address_space::{Access, AccessKind, AddressSpace, AtomicOp, BarrierWrite, Region, Store};
+use crate::address_space::{Access, AccessKind, AddressSpace, AtomicOp, Barrier, BarrierWrite, Region, Store};
 use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::{Illegal, Violation};
@@ -8,20 +8,10 @@ use crate::signals::{Signals, SignalTarget};
 use crate::thread::{self, CsrContext, Effect, LoadStore, Thread};
 use crate::transfers::{check_blocks, Transfers};
 
-// A barrier holds each set of threads as a mask in one word, bit t for thread
-// t (spec/BARRIERS.md §1, §6.6).
-const _: () = assert!(THREADS_PER_WARP <= 32, "a barrier's masks are one word each");
-
-/// The threads of `path` as a barrier's mask (spec/BARRIERS.md §1).
-pub(crate) fn thread_mask(path: &Path) -> u32 {
-    path.threads().fold(0, |mask, t| mask | 1 << t.thread_id)
-}
-
-/// The IDs of the threads of `path`, ascending.
-fn thread_ids(path: &Path) -> Vec<usize> {
-    let mut thread_ids: Vec<usize> = path.threads().map(|t| t.thread_id).collect();
-    thread_ids.sort();
-    thread_ids
+/// What `read` gives on each thread of `path`: the operands of an instruction
+/// that executes once for the path.
+fn operands_of<T>(path: &Path, read: impl Fn(&Thread) -> Result<T, Illegal>) -> Result<Vec<T>, Violation> {
+    path.threads().map(|t| read(t).map_err(|rule| rule.with_culprit(t.thread_id))).collect()
 }
 
 /// The value every thread supplies to an instruction that executes once for the
@@ -234,7 +224,7 @@ pub struct Step {
     wait: Option<SignalTarget>,
     /// Where the threads of the active path go next.
     split: Split,
-    /// The PC in `next` whose part is the next active path.
+    /// The PC in `split` whose part is the next active path.
     active_pc: u32,
     /// What the instruction does to the warp's paths after the split, if
     /// anything.
@@ -365,7 +355,7 @@ impl Warp {
         let uniform = |pc| path.eval_split(|_| pc);
 
         use Instruction::*;
-        let next = match instruction {
+        let split = match instruction {
             Beq { imm, .. } |
             Bne { imm, .. } |
             Blt { imm, .. } |
@@ -458,12 +448,8 @@ impl Warp {
                     _ => unreachable!(),
                 };
                 // One access for the whole active path (spec/ATOMICS.md §1).
-                let mut operands = Vec::with_capacity(path.size());
-                let mut addresses = Vec::with_capacity(path.size());
-                for t in path.threads() {
-                    addresses.push(t.x(rs1).map_err(by(t))?);
-                    operands.push(t.x(rs2).map_err(by(t))?);
-                }
+                let (addresses, operands): (Vec<u32>, Vec<u32>) =
+                    operands_of(path, |t| Ok((t.x(rs1)?, t.x(rs2)?)))?.into_iter().unzip();
                 let address = uniform_operand(&addresses)?;
                 if !address.is_multiple_of(4) {
                     return Err(Illegal::UnalignedAccess.into());
@@ -482,7 +468,7 @@ impl Warp {
                     effects.push((t.thread_id, vec![Effect::WriteX { rd, value: old }]));
                 }
                 accesses.push(Access {
-                    thread_ids: thread_ids(path),
+                    thread_ids: path.thread_ids(),
                     address,
                     size: 4,
                     kind: AccessKind::Atomic { op, discards_old: rd == 0 },
@@ -492,11 +478,7 @@ impl Warp {
             // A transfer is issued once for the active path, and copies its
             // whole block here (spec/MEMORY.md §3.2, §3.4).
             DmaGet { rd, rs1, rs2, rs3 } | DmaPut { rd, rs1, rs2, rs3 } => {
-                let mut operands = Vec::with_capacity(path.size());
-                for t in path.threads() {
-                    let x = |r| t.x(r).map_err(by(t));
-                    operands.push([x(rs1)?, x(rs2)?, x(rs3)?]);
-                }
+                let operands = operands_of(path, |t| Ok([t.x(rs1)?, t.x(rs2)?, t.x(rs3)?]))?;
                 let [scratchpad_address, main_address, length] = uniform_operand(&operands)?;
                 check_blocks(scratchpad_address, main_address, length)?;
 
@@ -511,7 +493,7 @@ impl Warp {
                     }
                 }
                 accesses.push(Access {
-                    thread_ids: thread_ids(path),
+                    thread_ids: path.thread_ids(),
                     address: scratchpad_address,
                     size: length,
                     kind: if is_get { AccessKind::Store } else { AccessKind::Load },
@@ -527,23 +509,16 @@ impl Warp {
             // `sig` and `wait` execute once for the active path, on one ID and
             // for `wait` one target (spec/RACES.md §3.1).
             Sig { rs1 } => {
-                let mut ids = Vec::with_capacity(path.size());
-                for t in path.threads() {
-                    ids.push(t.x(rs1).map_err(by(t))?);
-                }
+                let ids = operands_of(path, |t| t.x(rs1))?;
                 sig = Some(signals.eval_sig(uniform_operand(&ids)?)?);
                 uniform(fall_through)
             },
             Wait { rs1, rs2 } => {
-                let mut ids = Vec::with_capacity(path.size());
-                let mut targets = Vec::with_capacity(path.size());
-                for t in path.threads() {
-                    ids.push(t.x(rs1).map_err(by(t))?);
-                    targets.push(t.x(rs2).map_err(by(t))?);
-                }
+                let operands = operands_of(path, |t| Ok([t.x(rs1)?, t.x(rs2)?]))?;
+                let [id, target] = uniform_operand(&operands)?;
                 // With the count at the target already, the warp continues
                 // at once.
-                let target = signals.eval_wait(uniform_operand(&ids)?, uniform_operand(&targets)?)?;
+                let target = signals.eval_wait(id, target)?;
                 control = (!signals.reached(target)).then_some(Control::Wait(target));
                 wait = Some(target);
                 uniform(fall_through)
@@ -551,54 +526,22 @@ impl Warp {
             Binit { rs1, imm } | Bsync { rs1, imm } => {
                 // One access for the whole active path, at one address
                 // (spec/BARRIERS.md §1, §3).
-                let mut addresses = Vec::with_capacity(path.size());
-                for t in path.threads() {
-                    addresses.push(t.x(rs1).map_err(by(t))?.wrapping_add(imm));
-                }
+                let addresses = operands_of(path, |t| Ok(t.x(rs1)?.wrapping_add(imm)))?;
                 let address = uniform_operand(&addresses)?;
 
                 AddressSpace::check_pair(address)?;
 
-                let access = |address, size, kind| Access { thread_ids: thread_ids(path), address, size, kind };
-                let threads = thread_mask(path);
-
+                let access = |address, size, kind| Access { thread_ids: path.thread_ids(), address, size, kind };
                 if let Binit { .. } = instruction {
-                    barrier_write = Some(address_space.eval_binit(self.warp_id, address, threads)?);
+                    barrier_write = Some(address_space.eval_binit(self.warp_id, address, path.thread_mask())?);
                     accesses.push(access(address, 8, AccessKind::Store));
                 } else {
-                    // spec/BARRIERS.md §4.
                     let barrier = address_space.barrier(address).ok_or(Illegal::NoBarrier)?;
-                    if barrier.owner != self.warp_id {
-                        return Err(Illegal::BarrierOfAnotherWarp.into());
-                    }
-                    for t in path.threads() {
-                        let thread = 1 << t.thread_id;
-                        if thread & !barrier.expected != 0 {
-                            return Err(Illegal::UnexpectedThread.with_culprit(t.thread_id));
-                        }
-                        if thread & barrier.arrived != 0 {
-                            return Err(Illegal::ThreadAlreadyArrived.with_culprit(t.thread_id));
-                        }
-                    }
-                    let arrived = barrier.arrived | threads;
+                    let (arrived, block_or_release) = self.eval_bsync(barrier, fall_through)?;
+                    control = Some(block_or_release);
                     barrier_write = Some(BarrierWrite::Arrive { address, arrived });
                     accesses.push(access(address, 8, AccessKind::Load));
                     accesses.push(access(address + 4, 4, AccessKind::Store));
-
-                    if arrived == barrier.expected {
-                        // The paths it releases must have blocked at this
-                        // `bsync` (spec/EXECUTION-MODEL.md §2). A blocked path
-                        // waits after the `bsync` that blocked it.
-                        let mut released = self.blocked_paths.iter().filter(|p| barrier.arrived & 1 << p.leader_id() != 0);
-                        if released.any(|p| p.pc() != fall_through) {
-                            return Err(Illegal::ReleaseAtDifferentInstructions.into());
-                        }
-                        control = Some(Control::Release { arrived: barrier.arrived });
-                    } else if self.paused_paths.is_empty() {
-                        return Err(Illegal::BlockWithNoPausedPath.into());
-                    } else {
-                        control = Some(Control::Block);
-                    }
                 }
                 uniform(fall_through)
             },
@@ -614,12 +557,47 @@ impl Warp {
         };
 
         // The part holding the leader continues (spec/EXECUTION-MODEL.md §2).
-        let active_pc = next.pc_of(path.leader_id());
+        let active_pc = split.pc_of(path.leader_id());
 
         Ok(Step {
-            pc, threads: thread_mask(path), effects, accesses, stores, main_memory_writes, issues_transfer, barrier_write,
-            sig, wait, split: next, active_pc, control,
+            pc, threads: path.thread_mask(), effects, accesses, stores, main_memory_writes, issues_transfer, barrier_write,
+            sig, wait, split, active_pc, control,
         })
+    }
+
+    /// What a `bsync` of the active path does on `barrier` (spec/BARRIERS.md §4):
+    /// the barrier's *R* after it, and whether the path blocks or releases the
+    /// paths blocked there. `after` is the PC after the `bsync`.
+    fn eval_bsync(&self, barrier: Barrier, after: u32) -> Result<(u32, Control), Violation> {
+        let path = self.active_path();
+        if barrier.owner != self.warp_id {
+            return Err(Illegal::BarrierOfAnotherWarp.into());
+        }
+        for t in path.threads() {
+            let thread = 1 << t.thread_id;
+            if thread & !barrier.expected != 0 {
+                return Err(Illegal::UnexpectedThread.with_culprit(t.thread_id));
+            }
+            if thread & barrier.arrived != 0 {
+                return Err(Illegal::ThreadAlreadyArrived.with_culprit(t.thread_id));
+            }
+        }
+
+        let arrived = barrier.arrived | path.thread_mask();
+        if arrived == barrier.expected {
+            // The paths it releases must have blocked at this `bsync`
+            // (spec/EXECUTION-MODEL.md §2). A blocked path waits after the
+            // `bsync` that blocked it.
+            let mut released = self.blocked_paths.iter().filter(|p| barrier.arrived & 1 << p.leader_id() != 0);
+            if released.any(|p| p.pc() != after) {
+                return Err(Illegal::ReleaseAtDifferentInstructions.into());
+            }
+            Ok((arrived, Control::Release { arrived: barrier.arrived }))
+        } else if self.paused_paths.is_empty() {
+            Err(Illegal::BlockWithNoPausedPath.into())
+        } else {
+            Ok((arrived, Control::Block))
+        }
     }
 
     /// Applies `step`, which [`Warp::eval`] must have computed from this warp
@@ -629,7 +607,7 @@ impl Warp {
         transfers: &mut Transfers,
     ) {
         let Step {
-            pc, effects, stores, main_memory_writes, issues_transfer, barrier_write, sig, split: next, active_pc, control, ..
+            pc, effects, stores, main_memory_writes, issues_transfer, barrier_write, sig, split, active_pc, control, ..
         } = step;
         // The warp takes this turn, so what it waited for has come.
         self.waiting = None;
@@ -657,7 +635,7 @@ impl Warp {
 
         // The other parts join the back of the queue in the split's order,
         // which is their leaders' (spec/EXECUTION-MODEL.md §2).
-        for p in path.commit_split(next) {
+        for p in path.commit_split(split) {
             if p.pc() == active_pc {
                 self.active_path = Some(p);
             } else {
@@ -696,21 +674,10 @@ impl Warp {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
-    use crate::{address_space::{ROM_SIZE}, geometry::THREADS_PER_WARP};
+    use crate::{address_space::{rom_of, ROM_SIZE}, geometry::THREADS_PER_WARP};
+    use crate::encode::{dma_get, dma_put};
     use crate::geometry::{MAIN_MEMORY_SIZE, SCRATCHPAD_BASE, SCRATCHPAD_SIZE};
-    use crate::test_code::{dma_get, dma_put};
-
-    /// A ROM holding `words` from address 0.
-    fn rom_of(words: &[u32]) -> AddressSpace {
-        let mut rom = [0; ROM_SIZE];
-        for (i, w) in words.iter().enumerate() {
-            rom[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
-        }
-        AddressSpace::new(Rc::new(rom))
-    }
 
     /// The step of an instruction that needs only the address space.
     fn eval(warp: &Warp, addrs: &AddressSpace) -> Result<Step, Violation> {
@@ -1611,7 +1578,7 @@ mod tests {
 
     #[test]
     fn loads_and_stores_take_negative_offsets() {
-        use crate::test_code::{lb, lbu, lh, lhu, lw, sb, sh, sw};
+        use crate::encode::{lb, lbu, lh, lhu, lw, sb, sh, sw};
         // x5 is 2 KiB past the thread's word, and x8 is at it.
         let mut addrs = rom_of(&[
             sw(6, 5, -2048),

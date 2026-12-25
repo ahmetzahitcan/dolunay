@@ -289,10 +289,8 @@ impl ThreadInspector {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
-    use crate::address_space::{AddressSpace, ROM_SIZE};
+    use crate::address_space::rom_of;
     use crate::geometry::SCRATCHPAD_BASE;
 
     // The first and the last warp and thread, so the tests hold for any geometry.
@@ -304,15 +302,6 @@ mod tests {
 
     const ADDI_X7_X0_5: u32 = 0x00500393; // addi x7, x0, 5
     const BNE_X5_X0_12: u32 = 0x00029663; // bne x5, x0, 12
-
-    /// A ROM holding `words` from address 0.
-    fn rom_of(words: &[u32]) -> AddressSpace {
-        let mut rom = [0; ROM_SIZE];
-        for (i, w) in words.iter().enumerate() {
-            rom[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
-        }
-        AddressSpace::new(Rc::new(rom))
-    }
 
     #[test]
     fn close_returns_the_machine_unchanged() {

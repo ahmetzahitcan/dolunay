@@ -3,7 +3,7 @@ use std::array;
 use crate::{
     address_space::AddressSpace, geometry::WARPS_PER_MACHINE, illegal::{Illegal, Violation}, inspector::Inspector,
     main_memory::MainMemory, races::{Earlier, RaceChecker}, schedule::Schedule, signals::Signals, transfers::Transfers,
-    warp::{thread_mask, Step, Warp},
+    warp::{Step, Warp},
 };
 
 #[derive(Debug, Clone)]
@@ -192,7 +192,7 @@ impl Machine {
         let warp = &self.warps[warp_id];
         let illegal = |violation, with| {
             let path = warp.active_path();
-            Outcome::Illegal { warp_id, threads: thread_mask(path), pc: path.pc(), violation, with }
+            Outcome::Illegal { warp_id, threads: path.thread_mask(), pc: path.pc(), violation, with }
         };
         let step = self.eval_warp(warp_id).map_err(|violation| illegal(violation, vec![]))?;
         if self.deadlocks(warp_id, &step) {
@@ -249,10 +249,8 @@ impl Machine {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
-    use crate::address_space::{ROM_SIZE};
+    use crate::address_space::rom_of;
     use crate::geometry::SCRATCHPAD_BASE;
     use crate::control_unit::{decode, Csr, Instruction};
     use crate::geometry::THREADS_PER_WARP;
@@ -273,15 +271,6 @@ mod tests {
     const BUDGET: u64 = 100;
 
     const ALL_THREADS: u32 = u32::MAX >> (32 - THREADS_PER_WARP);
-
-    /// A ROM holding `words` from address 0.
-    fn rom_of(words: &[u32]) -> AddressSpace {
-        let mut rom = [0; ROM_SIZE];
-        for (i, w) in words.iter().enumerate() {
-            rom[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
-        }
-        AddressSpace::new(Rc::new(rom))
-    }
 
     fn pc_of(machine: &Machine, warp_id: usize) -> u32 {
         machine.warps[warp_id].active_path().pc()
@@ -480,7 +469,7 @@ mod tests {
         // Each warp gets a block of the input, a word per thread, and puts
         // another block, which its threads store first, after the input. It
         // uses neither block again, so it needs no wait (spec/MEMORY.md §3.4).
-        use crate::test_code::{add, addi, dma_get, dma_put, sw, LUI_X10_SCRATCHPAD, SLLI_X11_X6_2};
+        use crate::encode::{add, addi, dma_get, dma_put, sw, LUI_X10_SCRATCHPAD, SLLI_X11_X6_2};
         const BLOCK: u32 = 4 * THREADS_PER_WARP as u32;
         const WARPS: u32 = WARPS_PER_MACHINE as u32;
         assert!(BLOCK.is_power_of_two());

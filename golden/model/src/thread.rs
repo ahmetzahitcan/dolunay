@@ -314,7 +314,7 @@ impl Thread {
         }
     }
 
-    /// Applies the effects `execute` computed, in order.
+    /// Applies the effects that evaluating an instruction computed, in order.
     pub fn commit(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
