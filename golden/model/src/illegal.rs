@@ -27,8 +27,8 @@ pub enum Illegal {
     /// that differ between its threads where they must be the same
     /// (spec/ATOMICS.md §1).
     NonUniformOperand,
-    /// A read of a scratchpad byte that nothing has written
-    /// (spec/MEMORY.md §2, "Initial contents").
+    /// A read of a byte of the scratchpad or of main memory that nothing has
+    /// written (spec/MEMORY.md §2, "Initial contents").
     UnwrittenMemory,
     /// A load of a byte past the end of the program's image (spec/MEMORY.md
     /// §2, "Initial contents"). It is not `UnwrittenMemory`, which suggests a
@@ -83,6 +83,15 @@ pub enum Illegal {
     /// `wdone` is waiting, so none could execute again: a deadlock
     /// (spec/RACES.md §5.3).
     EveryWarpWaiting,
+    /// A transfer whose length is zero or not a multiple of 4
+    /// (spec/MEMORY.md §3.1).
+    InvalidTransferLength,
+    /// A transfer with a block that does not lie wholly in its memory
+    /// (spec/MEMORY.md §3.1). The code region is not the scratchpad.
+    TransferOutsideMemory,
+    /// A transfer by a warp that has issued as many as a count can hold
+    /// (spec/MEMORY.md §3.2).
+    TransferCountOverflow,
     /// An access that conflicts with an earlier one of another warp, which does
     /// not happen before it (spec/RACES.md §4).
     Race,
@@ -130,8 +139,10 @@ impl Illegal {
             | BlockWithNoPausedPath | ReleaseAtDifferentInstructions => false,
             // Acts on the machine's signals, once for the path.
             NoSuchSignal | SignalCountOverflow | UnreachableTarget | EveryWarpWaiting | BrokenSplit => false,
+            // A transfer, issued once for the path.
+            InvalidTransferLength | TransferOutsideMemory | TransferCountOverflow => false,
             // A thread's own access, or the path's single access for an
-            // atomic, `binit`, `bsync` or `jal`.
+            // atomic, `binit`, `bsync`, `jal` or a transfer.
             Race | UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | BarrierRead
             | WriteToWaitingBarrier | BarrierOfAnotherWarp | MisalignedInstructionAddress => true,
             UnwrittenRegister | LoadPastImageEnd | StoreConflict | NonzeroFrm | UnexpectedThread

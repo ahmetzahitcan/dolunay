@@ -1,9 +1,10 @@
 //! Main memory, an address space of its own (spec/MEMORY.md §1). No load, store
-//! or fetch reaches it, only a transfer (§3), and the model has none yet.
+//! or fetch reaches it, only a transfer (§3).
 
 use std::collections::BTreeMap;
 
 use crate::geometry::MAIN_MEMORY_SIZE;
+use crate::illegal::Illegal;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MainMemory {
@@ -25,6 +26,18 @@ impl MainMemory {
         assert!(input.len() <= MAIN_MEMORY_SIZE, "an input of {} bytes does not fit in {MAIN_MEMORY_SIZE}", input.len());
         let words = words.iter().enumerate().map(|(i, &bytes)| (4 * i as u32, u32::from_le_bytes(bytes)));
         Self { words: words.collect() }
+    }
+
+    /// The word at `address`, which a transfer reads. Reading one that has no
+    /// value is illegal (spec/MEMORY.md §2, "Initial contents").
+    pub fn read(&self, address: u32) -> Result<u32, Illegal> {
+        self.words.get(&address).copied().ok_or(Illegal::UnwrittenMemory)
+    }
+
+    /// Writes the word at `address`, as a transfer does.
+    pub fn write(&mut self, address: u32, value: u32) {
+        debug_assert!(address.is_multiple_of(4) && (address as usize) < MAIN_MEMORY_SIZE, "no word at {address:#x}");
+        self.words.insert(address, value);
     }
 
     /// Each word that has a value, with its address, in order of address.

@@ -19,6 +19,11 @@ pub const SIGNALS_PER_MACHINE: usize = 32;
 /// small for the RTL (spec/RACES.md §3.1, §6.1).
 pub const SIGNAL_COUNT_BITS: u32 = 16;
 
+/// How many bits of a transfer's handle hold the ID of the warp that issued it;
+/// the rest hold the transfer's count (spec/MEMORY.md §3.2). Placeholder: TBD
+/// with the number of warps (spec/MEMORY.md §6, item 4).
+pub const HANDLE_WARP_ID_BITS: u32 = 5;
+
 /// The PC every thread starts at. Placeholder: TBD until the memory map is
 /// (spec/ISA.md §2).
 pub const INITIAL_PC: u32 = 0;

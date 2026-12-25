@@ -16,6 +16,7 @@ pub mod races;
 pub mod machine;
 pub mod schedule;
 pub mod signals;
+pub mod transfers;
 pub mod inspector;
 pub mod observation;
 

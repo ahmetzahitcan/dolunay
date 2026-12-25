@@ -144,7 +144,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     atomics (`wamo.<op>`) and `xrank` are in: an atomic is one access for the
     active path, listing every thread's ID. `sig` and `wait` are in: each executes
     once for the active path, and a `wait` below its target leaves the warp
-    waiting after it (`Warp::is_waiting`). After a split, the part
+    waiting after it (`Warp::is_waiting`). `dma.get` and `dma.put` are in: each
+    executes once for the active path, copies its whole block at once and writes
+    the transfer's handle to `rd` of every thread. After a split, the part
     holding the path's leader (its thread with the lowest ID) stays active,
     and the others join the queue of paused paths
     (`spec/EXECUTION-MODEL.md` §2).
@@ -158,13 +160,16 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     detect the illegal acts of `spec/BARRIERS.md` §2; `read` sees barrier
     words, as an observer outside the machine does, and `load` does not.
   - `src/main_memory.rs`: `MainMemory`, the words of main memory that have a
-    value. For now those are the run's input (`spec/MEMORY.md` §2), because
-    nothing reaches main memory without DMA.
+    value: the run's input (`spec/MEMORY.md` §2), and what a `dma.put` wrote.
+  - `src/transfers.rs`: `Transfers`, how many transfers each warp has issued,
+    which gives the next one its handle (`spec/MEMORY.md` §3.2); and
+    `check_blocks`, the rules on a transfer's addresses and length (§3.1).
   - `src/signals.rs`: `Signals`, the count of each signal ID, which `sig`
     adds one to and `wait` compares with its target (`spec/RACES.md` §3.1). A
     count does not wrap; the file's header says what changes if it must.
   - `src/machine.rs`: a `Machine` owns the warps, the address space, main memory, the
-    signals and each warp's instruction budget, which the caller must give: there is no
+    signals, the counts of transfers and each warp's instruction budget, which
+    the caller must give: there is no
     default. `Machine::run` gives turns to the warps a `Schedule` picks, among
     those that have not executed `wdone`, do not wait and have not run out of
     budget, until the run ends. A `wait` or `wdone` after which every warp
@@ -177,7 +182,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     of the machine's state, so `Machine` has no `==`: tests compare states
     with `Machine::assert_same_state`, which leaves it out. It covers
     loads, stores, atomic accesses, `binit` and `bsync`, and the order that
-    `sig` and `wait` give them, and the split rule (`spec/RACES.md` §3.1).
+    `sig` and `wait` give them, and the split rule (`spec/RACES.md` §3.1). It
+    does not cover transfers yet: the file's header says what it does with
+    their accesses.
   - `src/schedule.rs`: the `Schedule` trait, which picks the warp that takes
     the next turn, and `RoundRobin`, the reference run's: turns in order of
     ID.
@@ -214,7 +221,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     programs with.
   - `src/geometry.rs`: the one place geometry is defined (§4): threads per
     warp (32, `CONTRACT.md` §2); warps per machine, the initial PC, the
-    number of signal IDs, the width of a signal's count, the scratchpad's
+    number of signal IDs, the width of a signal's count, the bits that a
+    handle has for the warp's ID (`HANDLE_WARP_ID_BITS`), the scratchpad's
     base and size (`SCRATCHPAD_BASE`, `SCRATCHPAD_SIZE`), and main memory's
     size (`MAIN_MEMORY_SIZE`), at placeholder values.
 
@@ -227,19 +235,22 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   `wait` and the `wamo.<op>` atomics (`spec/ISA.md` §4), all specified
   (`spec/BARRIERS.md`, `spec/RACES.md` §3.1, `spec/ATOMICS.md` §1.1); all
   are implemented. The CSV has no rows for the
-  atomics, `sig` or `wait` (`FINDINGS.md` F10). The DMA instructions are
-  specified (`spec/MEMORY.md` §3–§4), and not implemented yet.
+  atomics, `sig` or `wait` (`FINDINGS.md` F10). Of the DMA instructions
+  (`spec/MEMORY.md` §3–§4), `dma.get` and `dma.put` are implemented, and
+  `dma.wait` is not yet: its word decodes to nothing.
 - Warps run in any interleaving (`spec/RACES.md`). `RoundRobin`
   is the model's own choice of interleaving, which the spec
   allows (`spec/RACES.md` §5.2). Not implemented yet:
   the deadlocks of waits for transfers (`CONTRACT.md` §1, guarantee 2), which
-  arrive with DMA; and running other interleavings as a
+  arrive with `dma.wait`; races with transfers (`spec/RACES.md` §4); and
+  running other interleavings as a
   sanity check (`spec/RACES.md` §5.2).
 - How to build is in [`README.md`](README.md#building-and-running). The tests
   check that SoftFloat is linked with its RISC-V specialization and keeps its
   state per host thread, the F semantics, the decoder on hand-encoded words, a
   thread's registers and flags, the CSRs, warp runs including `lw`/`sw`,
-  store conflicts, `yield`, `wdone`, atomics and barriers, running a machine to each
+  store conflicts, `yield`, `wdone`, atomics, barriers and transfers, running a
+  machine to each
   `Outcome` and under several schedules, races between warps, the
   inspectors, the observation, and the command's exit status; the ones in
   `python/`, that Python gets the observation. Say how many tests

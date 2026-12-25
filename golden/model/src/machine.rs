@@ -2,7 +2,7 @@ use std::array;
 
 use crate::{
     address_space::AddressSpace, geometry::WARPS_PER_MACHINE, illegal::{Illegal, Violation}, inspector::Inspector,
-    main_memory::MainMemory, races::{Earlier, RaceChecker}, schedule::Schedule, signals::Signals,
+    main_memory::MainMemory, races::{Earlier, RaceChecker}, schedule::Schedule, signals::Signals, transfers::Transfers,
     warp::{thread_mask, Step, Warp},
 };
 
@@ -13,6 +13,8 @@ pub struct Machine {
     main_memory: MainMemory,
     /// The count of each signal (spec/RACES.md §3.1).
     signals: Signals,
+    /// How many transfers each warp has issued (spec/MEMORY.md §3.2).
+    transfers: Transfers,
     /// How many more instructions each warp may execute, by warp ID
     /// (spec/RACES.md §5.4).
     budgets: [u64; WARPS_PER_MACHINE],
@@ -45,6 +47,7 @@ impl Machine {
             address_space,
             main_memory: MainMemory::default(),
             signals: Signals::new(),
+            transfers: Transfers::default(),
             budgets: [budget; WARPS_PER_MACHINE],
             races: RaceChecker::new(),
         }
@@ -108,7 +111,7 @@ impl Machine {
         self, schedule: &mut impl Schedule, mut watch: impl FnMut(usize, &Step),
     ) -> (Outcome, Inspector) {
         self.run_turns(schedule, |machine, warp_id| {
-            if let Ok(step) = machine.warps[warp_id].eval(&machine.address_space, &machine.signals) {
+            if let Ok(step) = machine.eval_warp(warp_id) {
                 watch(warp_id, &step);
             }
             machine.turn(warp_id)
@@ -191,7 +194,7 @@ impl Machine {
             let path = warp.active_path();
             Outcome::Illegal { warp_id, threads: thread_mask(path), pc: path.pc(), violation, with }
         };
-        let step = warp.eval(&self.address_space, &self.signals).map_err(|violation| illegal(violation, vec![]))?;
+        let step = self.eval_warp(warp_id).map_err(|violation| illegal(violation, vec![]))?;
         if self.deadlocks(warp_id, &step) {
             return Err(illegal(Illegal::EveryWarpWaiting.into(), vec![]));
         }
@@ -199,11 +202,19 @@ impl Machine {
         Ok(step)
     }
 
+    /// Computes what the next instruction of warp `warp_id` does, as far as the
+    /// warp itself can judge it: without the rules between warps.
+    fn eval_warp(&self, warp_id: usize) -> Result<Step, Violation> {
+        self.warps[warp_id].eval(&self.address_space, &self.main_memory, &self.signals, &self.transfers)
+    }
+
     /// Applies `step`, which [`Machine::eval`] must have computed for warp
     /// `warp_id` from the machine as it is now.
     fn commit(&mut self, warp_id: usize, step: Step) {
         self.races.record(warp_id, &step);
-        self.warps[warp_id].commit(step, &mut self.address_space, &mut self.signals);
+        self.warps[warp_id].commit(
+            step, &mut self.address_space, &mut self.main_memory, &mut self.signals, &mut self.transfers,
+        );
         self.budgets[warp_id] -= 1;
     }
 
@@ -223,7 +234,7 @@ impl Machine {
     #[track_caller]
     pub(crate) fn assert_same_state(&self, machine: &Self) {
         // Exhaustive, so that a new field must be classified here.
-        let Self { warps, address_space, main_memory, signals, budgets, races: _ } = self;
+        let Self { warps, address_space, main_memory, signals, transfers, budgets, races: _ } = self;
         for (warp, other) in warps.iter().zip(&machine.warps) {
             let same = warp.without_a_wait_that_is_over(signals) == other.without_a_wait_that_is_over(&machine.signals);
             assert!(same, "warp {} differs", warp.warp_id);
@@ -231,6 +242,7 @@ impl Machine {
         assert!(*address_space == machine.address_space, "the address spaces differ");
         assert!(*main_memory == machine.main_memory, "the main memories differ");
         assert_eq!(*signals, machine.signals, "the signals differ");
+        assert_eq!(*transfers, machine.transfers, "the transfers differ");
         assert_eq!(*budgets, machine.budgets, "the budgets differ");
     }
 }
@@ -455,6 +467,60 @@ mod tests {
                 let at = (warp.warp_id(), thread.thread_id());
                 assert_eq!(thread.xreg(9), Some(warp.warp_id() as u32), "{at:?}");
             }
+        }
+        let reference = reference.close().unwrap();
+        for (outcome, end) in [machine.clone().run(&mut LowestFirst), machine.run(&mut HighestFirst)] {
+            assert_eq!(outcome, Outcome::AllWdone);
+            end.close().unwrap().assert_same_state(&reference);
+        }
+    }
+
+    #[test]
+    fn transfers_bring_the_input_in_and_take_the_output_out() {
+        // Each warp gets a block of the input, a word per thread, and puts
+        // another block, which its threads store first, after the input. It
+        // uses neither block again, so it needs no wait (spec/MEMORY.md §3.4).
+        use crate::test_code::{add, addi, dma_get, dma_put, sw, LUI_X10_SCRATCHPAD, SLLI_X11_X6_2};
+        const BLOCK: u32 = 4 * THREADS_PER_WARP as u32;
+        const WARPS: u32 = WARPS_PER_MACHINE as u32;
+        assert!(BLOCK.is_power_of_two());
+        let times_block = |rd: u32, rs1: u32| BLOCK.trailing_zeros() << 20 | rs1 << 15 | 1 << 12 | rd << 7 | 0x13; // slli
+        let program = [
+            CSRR_X5_XWARPID,
+            CSRR_X6_XTHRID,
+            LUI_X10_SCRATCHPAD,
+            SLLI_X11_X6_2,
+            addi(12, 0, BLOCK as i32),
+            // Block w of both memories.
+            times_block(13, 5),
+            add(14, 10, 13),
+            dma_get(15, 14, 13, 12),
+            // Block w + WARPS of both. Each thread stores its word's offset in
+            // the block w that the warp got.
+            addi(16, 5, WARPS as i32),
+            times_block(16, 16),
+            add(17, 10, 16),
+            add(18, 17, 11),
+            add(19, 13, 11),
+            sw(19, 18, 0),
+            dma_put(20, 17, 16, 12),
+            WDONE,
+        ];
+        let half = WARPS * BLOCK;
+        let input = Vec::from_iter((0..half).step_by(4).flat_map(|address| (!address).to_le_bytes()));
+        let machine = Machine::new(rom_of(&program), BUDGET).with_input(&input);
+
+        let (outcome, reference) = machine.clone().run(&mut RoundRobin::new());
+        assert_eq!(outcome, Outcome::AllWdone);
+        let expected = |address: u32| if address < half { !address } else { address - half };
+        assert!(reference.main_memory_words().eq((0..2 * half).step_by(4).map(|address| (address, expected(address)))));
+        for address in (0..2 * half).step_by(4) {
+            assert_eq!(reference.load_word(SCRATCHPAD_BASE + address), Some(expected(address)), "{address:#x}");
+        }
+        for warp in reference.warps() {
+            // The two transfers of one warp have consecutive handles.
+            let handles = [15, 20].map(|r| warp.thread(0).xreg(r).unwrap());
+            assert_eq!(handles[1], handles[0] + 1, "warp {}", warp.warp_id());
         }
         let reference = reference.close().unwrap();
         for (outcome, end) in [machine.clone().run(&mut LowestFirst), machine.run(&mut HighestFirst)] {

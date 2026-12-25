@@ -1,6 +1,6 @@
 # Memory: the scratchpad and DMA
 
-**Status: approved 2026-12-23; amended 2026-12-24.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-23; amended 2026-12-24 and 2026-12-25.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -188,8 +188,8 @@ tell, is in [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5.
 transfer, §3.4 keeps them out of its scratchpad block, whichever way it copies.
 A transfer that writes a pair holding a barrier ends it
 ([`BARRIERS.md`](BARRIERS.md) §2), and §2 there makes that illegal while the
-barrier waits, or when the warp is not the barrier's. A transfer that reads a
-pair holding a barrier is illegal there too.
+barrier waits, or when the barrier belongs to another warp and is not spent. A
+transfer that reads a pair holding a barrier is illegal there too.
 
 ### 5.4 Handles: async and await
 

@@ -38,7 +38,8 @@ pub struct Store {
 
 /// One access to memory in one instruction: the bytes it reads or writes, and
 /// the threads that make it. A load or store is one access per thread; an
-/// atomic access is one for the whole active path (spec/ATOMICS.md §1). A
+/// atomic access is one for the whole active path (spec/ATOMICS.md §1), and so
+/// is a transfer's, to its block in the scratchpad (spec/MEMORY.md §3.2). A
 /// fetch is not an access: it reads only code, which nothing writes
 /// (spec/RACES.md §2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,10 +171,10 @@ impl AddressSpace {
         }
     }
 
-    /// The `size` bytes at `address`, little-endian, zero-extended, as a load
-    /// or an atomic access reads them. Reading a byte that has no value is
-    /// illegal (spec/MEMORY.md §2, "Initial contents"), and so is reading a
-    /// pair that holds a barrier (spec/BARRIERS.md §2).
+    /// The `size` bytes at `address`, little-endian, zero-extended, as a load,
+    /// an atomic access or a `dma.put` reads them. Reading a byte that has no
+    /// value is illegal (spec/MEMORY.md §2, "Initial contents"), and so is
+    /// reading a pair that holds a barrier (spec/BARRIERS.md §2).
     pub fn load(&self, address: u32, size: u32) -> Result<u32, Illegal> {
         if self.barriers.contains_key(&pair_of(address)) {
             return Err(Illegal::BarrierRead);
@@ -209,9 +210,10 @@ impl AddressSpace {
         Some(little_endian(bytes.iter().copied()))
     }
 
-    /// A store from warp `warp_id`. A store to a pair that holds a barrier
-    /// ends it, and is illegal while the barrier waits, or from another warp
-    /// unless the barrier is spent (spec/BARRIERS.md §2).
+    /// A store from warp `warp_id`, or one word of a `dma.get` that it issued. A
+    /// store to a pair that holds a barrier ends it, and is illegal while the
+    /// barrier waits, or from another warp unless the barrier is spent
+    /// (spec/BARRIERS.md §2).
     pub fn eval_store(&self, warp_id: usize, address: u32, size: u32, value: u32) -> Result<Store, Illegal> {
         debug_assert!(matches!(size, 1 | 2 | 4), "Invalid store size {size}");
         if !address.is_multiple_of(size) {

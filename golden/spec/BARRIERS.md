@@ -1,6 +1,6 @@
 # Barriers
 
-**Status: approved 2026-12-09.**
+**Status: approved 2026-12-09; amended 2026-12-25.**
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -47,7 +47,8 @@ While a pair holds a barrier:
 - writing either word while the barrier is waiting is illegal, whoever writes
   it, `binit` included;
 - writing either word from a warp other than the barrier's is illegal unless the
-  barrier is spent: stores, atomic accesses and `binit`.
+  barrier is spent: stores, atomic accesses, `binit` and transfers. A transfer
+  writes as the warp that issued it.
 
 ## 3. `binit`
 

@@ -1,6 +1,12 @@
 //! Finds races between warps (spec/RACES.md §4) and broken splits of signals
 //! (§3.1) in the run the machine takes, with vector clocks (§5.2). The checker only watches the run: it is no part
 //! of the machine's state, and the observation never shows it.
+//!
+//! Not done yet: the accesses of transfers (§2, §3). The one to the scratchpad
+//! is checked as if the warp made it itself, at the instruction that issues the
+//! transfer, and the one to main memory is not checked. So the checker misses
+//! races with transfers, such as a load of a block before a wait covers it, but
+//! what it does report is a race.
 
 use std::collections::BTreeMap;
 
@@ -194,8 +200,8 @@ fn words_of(access: &Access) -> impl Iterator<Item = u32> + use<> {
 
 /// Where the word at `address` is in the checker's `words`.
 ///
-/// Panics: if `address` is not in the scratchpad. It is the only memory that
-/// two warps can race on so far, and a new one must not go unchecked.
+/// Panics: if `address` is not in the scratchpad, the only memory that is
+/// checked so far.
 fn word_index(address: u32) -> usize {
     assert_eq!(Region::of(address), Region::Scratchpad, "no record of the word at {address:#x}");
     (address - SCRATCHPAD_BASE) as usize / 4
@@ -404,8 +410,8 @@ mod tests {
     use crate::naive_races;
     use crate::schedule::Schedule;
     use crate::test_code::{
-        self, add, addi, binit, bne, rom_of, sig, wait, ADD, CSRR_X5_XWARPID, CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD, OR,
-        SLLI_X11_X6_2, WDONE,
+        self, add, addi, binit, bne, dma_get, rom_of, sig, wait, ADD, CSRR_X5_XWARPID, CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD,
+        OR, SLLI_X11_X6_2, WDONE,
     };
 
     // The registers the prelude sets, each thread's own.
@@ -556,6 +562,21 @@ mod tests {
         let (machine, pcs) = machine_of(&[&[sw(WORDS, 4)], &[binit(10)]]);
         let with = Earlier { warp_id: 0, threads: 1, pc: pcs[0], on: Shared::Word(SCRATCHPAD_BASE + 4) };
         assert_eq!(run(&machine, &[0, 1]).0, race(1, pcs[1], None, with));
+    }
+
+    #[test]
+    fn a_get_races_as_one_write_of_its_path() {
+        // It writes the first word of the scratchpad.
+        let get = [addi(14, 0, 0), addi(15, 0, 4), dma_get(16, 10, 14, 15)];
+        for (first, second, pc, violation) in [
+            (&[sw(WORDS, 0)][..], &get[..], 8, Illegal::Race.into()),
+            (&get, &[lw(10, 0)], 0, Illegal::Race.with_culprit(0)),
+        ] {
+            let (machine, pcs) = machine_of(&[first, second]);
+            let (outcome, _) = run(&machine.with_input(&[1, 2, 3, 4]), &[0, 1]);
+            let Outcome::Illegal { warp_id: 1, pc: at, violation: found, .. } = outcome else { panic!("{outcome:?}") };
+            assert_eq!((at, found), (pcs[1] + pc, violation));
+        }
     }
 
     #[test]

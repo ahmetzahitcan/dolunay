@@ -120,6 +120,16 @@ pub fn wait(id: u32, target: u32) -> [u32; 3] {
 pub fn wait_register(id: u32, rs2: u32) -> [u32; 2] {
     [addi(20, 0, id as i32), rs2 << 20 | 20 << 15 | 0x105B]
 }
+/// R4-type on custom-1 (spec/MEMORY.md §4).
+fn transfer(funct3: u32, rd: u32, rs1: u32, rs2: u32, rs3: u32) -> u32 {
+    rs3 << 27 | rs2 << 20 | rs1 << 15 | funct3 << 12 | rd << 7 | 0x2B
+}
+pub fn dma_get(rd: u32, rs1: u32, rs2: u32, rs3: u32) -> u32 {
+    transfer(0, rd, rs1, rs2, rs3)
+}
+pub fn dma_put(rd: u32, rs1: u32, rs2: u32, rs3: u32) -> u32 {
+    transfer(1, rd, rs1, rs2, rs3)
+}
 
 /// An address space whose ROM holds `words` from address 0.
 pub fn rom_of(words: &[u32]) -> AddressSpace {
@@ -191,6 +201,8 @@ fn the_words_are_what_they_say() {
     assert_eq!(decode(sig(5)[1]), Some(Sig { rs1: 20 }));
     assert_eq!(decode(wait(5, 1)[2]), Some(Wait { rs1: 20, rs2: 21 }));
     assert_eq!(decode(wait_register(5, 18)[1]), Some(Wait { rs1: 20, rs2: 18 }));
+    assert_eq!(decode(dma_get(7, 10, 5, 31)), Some(DmaGet { rd: 7, rs1: 10, rs2: 5, rs3: 31 }));
+    assert_eq!(decode(dma_put(7, 10, 5, 31)), Some(DmaPut { rd: 7, rs1: 10, rs2: 5, rs3: 31 }));
 }
 
 #[test]

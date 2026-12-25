@@ -167,6 +167,11 @@ pub enum Instruction {
     Sig { rs1: u8 },
     Wait { rs1: u8, rs2: u8 },
 
+    // DMA transfers: custom-1, R4-type, all of them integer registers
+    // (golden/spec/ISA.md §4, golden/spec/MEMORY.md §4)
+    DmaGet { rd: u8, rs1: u8, rs2: u8, rs3: u8 },
+    DmaPut { rd: u8, rs1: u8, rs2: u8, rs3: u8 },
+
     // CSR operations (RISC-V unprivileged ISA, "Zicsr")
     Csrrw { rd: u8, rs1: u8, csr: Csr },
     Csrrs { rd: u8, rs1: u8, csr: Csr },
@@ -361,6 +366,14 @@ pub fn decode(w: u32) -> Option<Instruction> {
     }
     if w & 0xfe00007f == 0x18000053 {
         return Some(FdivS { rd: reg(w, 7), rs1: reg(w, 15), rs2: reg(w, 20), rm: funct3(w) });
+    }
+    // custom-1 (0101011), R4-type: bits 26:25 zero, funct3 = 000 for a get and
+    // 001 for a put (golden/spec/MEMORY.md §4).
+    if w & 0x0600707f == 0x0000002b {
+        return Some(DmaGet { rd: reg(w, 7), rs1: reg(w, 15), rs2: reg(w, 20), rs3: reg(w, 27) });
+    }
+    if w & 0x0600707f == 0x0000102b {
+        return Some(DmaPut { rd: reg(w, 7), rs1: reg(w, 15), rs2: reg(w, 20), rs3: reg(w, 27) });
     }
     if w & 0x0000707f == 0x00000013 {
         return Some(Addi { rd: reg(w, 7), rs1: reg(w, 15), imm: imm_i(w) });
@@ -564,6 +577,17 @@ mod tests {
         assert_eq!(decode(0x0031105B), Some(Wait { rs1: 2, rs2: 3 }));
         assert_eq!(decode(0x003110DB), None); // rd = 1
         assert_eq!(decode(0x0231105B), None); // funct7 = 0000001
+    }
+
+    #[test]
+    fn dma_transfers_are_custom_1_r4_type() {
+        // golden/spec/MEMORY.md §4: here rd = x1, rs1 = x2, rs2 = x3, rs3 = x4.
+        assert_eq!(decode(0x203100AB), Some(DmaGet { rd: 1, rs1: 2, rs2: 3, rs3: 4 }));
+        assert_eq!(decode(0x203110AB), Some(DmaPut { rd: 1, rs1: 2, rs2: 3, rs3: 4 }));
+        // Bits 26:25 must be zero, and no other funct3 is an instruction.
+        assert_eq!(decode(0x223100AB), None);
+        assert_eq!(decode(0x243110AB), None);
+        assert_eq!(decode(0x203120AB), None);
     }
 
     #[test]

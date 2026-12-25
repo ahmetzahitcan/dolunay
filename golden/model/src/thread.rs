@@ -435,7 +435,7 @@ impl Thread {
             | Binit { .. } | Bsync { .. } | Yield
             | WamoAdd { .. } | WamoAnd { .. } | WamoOr { .. } | WamoXor { .. }
             | WamoMin { .. } | WamoMax { .. } | WamoMinu { .. } | WamoMaxu { .. }
-            | Sig { .. } | Wait { .. }
+            | Sig { .. } | Wait { .. } | DmaGet { .. } | DmaPut { .. }
             | Wdone => unreachable!("{instruction:?} is not valid for eval_other"),
         };
 
