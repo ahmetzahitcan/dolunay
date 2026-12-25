@@ -29,26 +29,13 @@ active path supplies the same address, and anything else is illegal; an
 address that is not 8-byte aligned, an unmapped one, or one in memory that cannot be written is
 illegal (`../CONTRACT.md` §2, No traps).
 
-## 2. Pairs that hold a barrier
+## 2. A barrier is only its two words
 
-A pair **holds a barrier** from a `binit` that writes it until either word is
-written by anything other than `binit` or `bsync`. The barrier belongs to the warp that
-executed that `binit`. It is:
-
-- **idle** while *R* is empty;
-- **waiting** while *R* is neither empty nor *E*; the paths **blocked on it**
-  are those whose threads are in *R*;
-- **spent** once *R* = *E*.
-
-While a pair holds a barrier:
-
-- reading either word other than by `bsync` is illegal: loads, atomic accesses,
-  other warps, and DMA;
-- writing either word while the barrier is waiting is illegal, whoever writes
-  it, `binit` included;
-- writing either word from a warp other than the barrier's is illegal unless the
-  barrier is spent: stores, atomic accesses, `binit` and transfers. A transfer
-  writes as the warp that issued it.
+Nothing outside the two words says that they are a barrier. Loads, stores,
+atomic accesses and transfers may read and write them like any other memory,
+from any warp, and accesses to them race word by word
+([`RACES.md`](RACES.md) §2), as everywhere. A `bsync` acts on what the words
+hold when it executes, whatever wrote them.
 
 ## 3. `binit`
 
@@ -63,20 +50,21 @@ threads.
 ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §1). It reads *E* and *R*, writes
 no register, and:
 
-1. If the pair holds no barrier, the barrier belongs to another warp, *P* is
+1. If a byte of *E* or *R* has no value ([`MEMORY.md`](MEMORY.md) §2), *P* is
    not contained in *E*, or *P* and *R* share a thread, the `bsync` is illegal.
 2. Let *R′* = *R* ∪ *P*. The `bsync` writes *R′* to *A* + 4.
-3. If *R′* ≠ *E*, the `bsync` **blocks**: the active path becomes blocked on
-   the barrier, and the path at the front of the queue becomes active
+3. If *R′* ≠ *E*, the `bsync` **blocks**: the active path becomes blocked, and
+   the path at the front of the queue becomes active
    ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §2, which also makes this
    illegal when no path is paused).
-4. If *R′* = *E*, the `bsync` **releases**: the active path and every path
-   blocked on the barrier combine into one active path, which continues after
-   the `bsync`. The barrier is now spent.
+4. If *R′* = *E*, the `bsync` **releases**: the threads of *R* must make up
+   whole paths, all blocked at this same `bsync` instruction
+   ([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §2), and anything else is
+   illegal. The active path and those paths combine into one active path, which
+   continues after the `bsync`. The barrier is now **spent**: *R* = *E*.
 
-That the paths a release combines are all blocked at the same `bsync`
-instruction as the active path is already required
-([`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §2).
+Only *R* says which paths a release combines, not the address each of them
+blocked on.
 
 ## 5. Encodings
 
@@ -99,30 +87,35 @@ These are the encodings of `../../control_unit/control_unit.csv` and of
 
 All of a barrier's state is in its two words, with a fixed format, so the
 observation's memory dump shows it, and a model and an RTL are compared on it
-bitwise (`../CONTRACT.md` §4); no line of its own is needed. The rules of §2
-and §4 that make an act illegal cost that comparison nothing, because only
-valid kernels are compared. A model tracks which words hold a barrier, and
-whose, only to detect those acts; that record is not part of the observation.
+bitwise (`../CONTRACT.md` §4); no line of its own is needed. The rules of §4
+that make a `bsync` illegal cost that comparison nothing, because only valid
+kernels are compared. Every `bsync` must write *R*, not only the one that
+releases, because a kernel may load it in between.
 
 ### 6.2 Blocked threads need no state outside memory
 
 A blocked thread exists only as a bit in *R*, and its registers. Its PC is not
 needed: every thread a release combines is at the same `bsync`, so they all
-continue after it. §2 makes the pair unreadable and, while threads are blocked,
-unwritable, so nothing can disturb that record.
+continue after it. A kernel can overwrite *R*, but it is valid only if *R* is
+right again at the release (§4, step 4). So hardware may rely on *R* without
+checking it.
 
-### 6.3 Why a write to a waiting barrier is illegal at once
+### 6.3 Why nothing protects the two words
 
-While a barrier waits, its blocked threads can be released only by a `bsync`
-on it. A write that ended it would strand them: the kernel could only end later
-in a deadlock or an illegal `wdone`, far from the cause. Making the write itself
-illegal reports the cause.
+A rule against loading a barrier's words, or against writing them while threads
+are blocked, would report a stray write at once. But it needs a record of which
+pairs are barriers, and a write to one word of a pair would change that record
+for the other word too. Races are judged word by word, so a store to one word
+and a load of the other do not race; yet the order of the two would decide
+whether the load is legal. One interleaving could then not stand for all
+([`RACES.md`](RACES.md) §5.1). So a stray write shows later: as an illegal
+`bsync` or `wdone`, or as a `timeout`.
 
 ### 6.4 Why a release leaves the barrier spent
 
 A spent barrier has *R* = *E*, so a `bsync` on it is illegal by §4, step 1,
-since *P* and *R* share a thread. A barrier is used again only after another
-`binit`, and a forgotten `binit` is reported. Every barrier in the previous
+since *P* and *R* share a thread. A barrier is used again only after its words
+are written again, as `binit` does, and a forgotten `binit` is reported. Every barrier in the previous
 corpus runs `binit` before each use.
 
 ### 6.5 A warp of one thread

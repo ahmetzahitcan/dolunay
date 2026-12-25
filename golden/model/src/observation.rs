@@ -175,7 +175,7 @@ mod tests {
         // the last thread has written anything else, and only one byte of the
         // scratchpad is written. Main memory holds an input of five words.
         let mut address_space = rom_of(&sig(5));
-        let store = address_space.eval_store(0, SCRATCHPAD_BASE + 0x21, 1, 0x0B).unwrap();
+        let store = address_space.eval_store(SCRATCHPAD_BASE + 0x21, 1, 0x0B).unwrap();
         address_space.commit_store(store);
         let mut machine = Machine::new(address_space, 2).with_input(&Vec::from_iter(1..=20));
         machine.warp_mut(LAST_WARP).thread_mut(LAST_THREAD).commit(vec![

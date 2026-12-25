@@ -47,6 +47,7 @@ const REG_SCRATCHPAD: u32 = 10; // the address of the scratchpad, and so of bloc
 const REG_WORD_ADDRESS: u32 = 11; // the thread's own word of block 0
 const REG_BYTE_ADDRESS: u32 = 12; // the thread's own byte of block 0
 const REG_HALF_ADDRESS: u32 = 16; // the thread's own halfword of block 0
+const REG_PAIR_ADDRESS: u32 = 22; // the thread's own pair of words, of the pairs from block 0 on
 const REG_COMPARED: u32 = 13; // what the warp's ID is compared with, to find the warp's own program
 
 // What a program computes with. If a kernel is legal, every interleaving must leave
@@ -129,6 +130,9 @@ struct Builder<'r> {
     counts: [u32; SIGNALS_USED],
     /// How often, in percent, a warp accesses a block other than its own.
     sharing: usize,
+    /// Whether every warp makes its accesses, `binit` and `bsync` included, from
+    /// the same four words on.
+    crowded: bool,
     /// Whether only one warp sends each signal that is not a loop's, so that no
     /// split of it is broken.
     owned_signals: bool,
@@ -140,6 +144,9 @@ impl Builder<'_> {
     /// Where an access of `warp` goes, from the thread's word of the first block:
     /// to the warp's own block, or sometimes to another, where it can race.
     fn random_offset(&mut self, warp: usize) -> i32 {
+        if self.crowded {
+            return 4 * self.random.below(4) as i32;
+        }
         let block = if self.random.chance(self.sharing) { self.random.below(WARP_BLOCKS) } else { warp };
         // Sometimes a few words on, so that not the same threads meet.
         let shift = if self.random.chance(20) { self.random.below(4) } else { 0 };
@@ -151,6 +158,14 @@ impl Builder<'_> {
     /// final state.
     fn random_access(&mut self, warp: usize) -> Vec<u32> {
         let at = self.random_offset(warp);
+        if self.crowded {
+            return match self.random.below(10) {
+                // One word of each pair, and not the other.
+                0..=3 => vec![sw(REG_SUM, REG_PAIR_ADDRESS, at)],
+                4..=6 => Self::path_load(at),
+                _ => self.random_atomic(at),
+            };
+        }
         match self.random.below(12) {
             0..=2 => vec![lw(REG_LOADED, REG_WORD_ADDRESS, at), add(REG_SUM, REG_SUM, REG_LOADED)],
             3..=5 => vec![sw(REG_SUM, REG_WORD_ADDRESS, at)],
@@ -170,18 +185,26 @@ impl Builder<'_> {
                     _ => vec![lhu(REG_LOADED, REG_HALF_ADDRESS, half), add(REG_SUM, REG_SUM, REG_LOADED)],
                 }
             }
-            7 => vec![lw(REG_PATH_VALUE, REG_SCRATCHPAD, at), add(REG_SUM, REG_SUM, REG_PATH_VALUE)],
-            8 => {
-                let op = self.random.pick(&ATOMIC_OPS);
-                let rd = if self.random.chance(50) { REG_PATH_VALUE } else { 0 };
-                vec![addi(REG_PATH_ADDRESS, REG_SCRATCHPAD, at), wamo(op, rd, REG_SUM, REG_PATH_ADDRESS)]
-            }
+            7 => Self::path_load(at),
+            8 => self.random_atomic(at),
             _ => {
                 let op = if self.random.chance(90) { self.reduction } else { self.random.pick(&ATOMIC_OPS) };
                 let address = addi(REG_PATH_ADDRESS, REG_SCRATCHPAD, REDUCTION_OFFSET as i32);
                 vec![address, wamo(op, 0, REG_SUM, REG_PATH_ADDRESS)]
             }
         }
+    }
+
+    /// A load of one word by every thread of the path.
+    fn path_load(at: i32) -> Vec<u32> {
+        vec![lw(REG_PATH_VALUE, REG_SCRATCHPAD, at), add(REG_SUM, REG_SUM, REG_PATH_VALUE)]
+    }
+
+    /// An atomic access to one word, with any operation.
+    fn random_atomic(&mut self, at: i32) -> Vec<u32> {
+        let op = self.random.pick(&ATOMIC_OPS);
+        let rd = if self.random.chance(50) { REG_PATH_VALUE } else { 0 };
+        vec![addi(REG_PATH_ADDRESS, REG_SCRATCHPAD, at), wamo(op, rd, REG_SUM, REG_PATH_ADDRESS)]
     }
 
     /// For a `sig` or a `wait` that is not part of a loop: one time in ten, if
@@ -221,7 +244,8 @@ impl Builder<'_> {
 
     /// The path of the threads `threads` splits into two to four parts, each
     /// executes something on its own, and they combine again. `depth` counts
-    /// the splits around this one, and `barrier` is its own among the warp's.
+    /// the splits around this one, and `barrier` is its own among the warp's. A
+    /// crowded kernel has no such barriers, and uses words every warp accesses.
     fn random_divergence(&mut self, warp: usize, threads: Range<usize>, depth: u32, barrier: u32) -> Vec<u32> {
         // The first thread of each part but the first.
         let mut limits: Vec<usize> =
@@ -246,6 +270,10 @@ impl Builder<'_> {
             parts.push(part);
         }
 
+        if self.crowded && depth == 0 {
+            self.random_visit(warp, parts.last_mut().expect("a split has two parts"));
+        }
+
         // Each part but the last is skipped by the threads after it, and ends
         // by jumping over the others.
         let mut code = parts.pop().expect("a split has two parts");
@@ -259,10 +287,42 @@ impl Builder<'_> {
             code = before;
         }
 
-        let owner = if self.random.chance(5) { 0 } else { warp };
-        let pair = BARRIERS_OFFSET + 8 * (BARRIERS_PER_WARP * owner as u32 + barrier);
-        let pair = addi(REG_PATH_ADDRESS, REG_SCRATCHPAD, pair as i32);
+        let pair = if self.crowded {
+            self.random_offset(warp) & !7
+        } else {
+            let owner = if self.random.chance(5) { 0 } else { warp };
+            (BARRIERS_OFFSET + 8 * (BARRIERS_PER_WARP * owner as u32 + barrier)) as i32
+        };
+        let pair = addi(REG_PATH_ADDRESS, REG_SCRATCHPAD, pair);
         [&[pair, binit(REG_PATH_ADDRESS)][..], &code, &[pair, bsync(REG_PATH_ADDRESS)]].concat()
+    }
+
+    /// Lets another warp make an access while `last`, the last part of a split
+    /// of `warp`, waits for it. The other parts are then blocked, most often.
+    fn random_visit(&mut self, warp: usize, last: &mut Vec<u32>) {
+        let visitor = (warp + 1 + self.random.below(self.programs.len() - 1)) % self.programs.len();
+        if warp.max(visitor) >= PIECE_SIGNALS {
+            return; // one of them has no signal of its own
+        }
+        self.counts[warp] += 1;
+        self.counts[visitor] += 1;
+        last.extend([&sig(warp as u32)[..], &wait(visitor as u32, self.counts[visitor])].concat());
+        let visit = [&wait(warp as u32, self.counts[warp])[..], &self.random_access(visitor), &sig(visitor as u32)].concat();
+        self.programs[visitor].extend(visit);
+    }
+
+    /// `binit`, `bsync` or both, on words that other pieces load and store: a
+    /// barrier is nothing but its two words (spec/BARRIERS.md §2).
+    fn random_barrier(&mut self, warp: usize) -> Vec<u32> {
+        let pair = self.random_offset(warp) & !7;
+        let (binit, bsync) = (binit(REG_PATH_ADDRESS), bsync(REG_PATH_ADDRESS));
+        let mut code = vec![addi(REG_PATH_ADDRESS, REG_SCRATCHPAD, pair)];
+        code.extend(match self.random.below(4) {
+            0..=1 => vec![binit, bsync],
+            2 => vec![binit],
+            _ => vec![bsync],
+        });
+        code
     }
 
     /// An access that the whole path skips, unless a word it loads is the warp's
@@ -278,6 +338,16 @@ impl Builder<'_> {
 
     /// A few random instructions for `warp`, for the caller to put in its program.
     fn random_piece(&mut self, warp: usize) -> Vec<u32> {
+        if self.crowded {
+            return match self.random.below(100) {
+                0..=14 => self.random_barrier(warp),
+                // Its threads are blocked while other warps access the barrier.
+                15..=29 => self.random_divergence(warp, 0..THREADS_PER_WARP, 0, 0),
+                30..=79 => self.random_access(warp),
+                80..=89 => self.random_sig(warp),
+                _ => self.random_wait(),
+            };
+        }
         match self.random.below(100) {
             0..=44 => self.random_access(warp),
             45..=62 => self.random_sig(warp),
@@ -442,7 +512,9 @@ impl Kernel {
         let warps = 2 + random.below(3);
         let writes_memory = random.chance(95);
         let only_loops = writes_memory && random.chance(5);
-        let pieces = if only_loops { 0 } else { 4 + random.below(20) };
+        // Few pieces, so that some of these kernels are legal.
+        let crowded = !only_loops && random.chance(25);
+        let pieces = if only_loops { 0 } else if crowded { 2 + random.below(5) } else { 4 + random.below(20) };
         let loops = match random.below(100) {
             // Its number of rounds would be an unwritten word.
             _ if !writes_memory => 0,
@@ -459,7 +531,7 @@ impl Kernel {
 
         let programs = vec![Vec::new(); warps];
         let counts = [0; SIGNALS_USED];
-        let mut builder = Builder { random, programs, loops, faults: 0, counts, sharing, owned_signals, reduction };
+        let mut builder = Builder { random, programs, loops, faults: 0, counts, sharing, crowded, owned_signals, reduction };
         // Where the loops are among the pieces.
         let mut order = vec![false; pieces];
         order.resize(pieces + loops, true);
@@ -489,6 +561,8 @@ impl Kernel {
             CSRR_X6_XTHRID,
             LUI_X10_SCRATCHPAD,
             SLLI_X11_X6_2,
+            add(REG_PAIR_ADDRESS, REG_WORD_ADDRESS, REG_WORD_ADDRESS),
+            add(REG_PAIR_ADDRESS, REG_PAIR_ADDRESS, REG_SCRATCHPAD),
             add(REG_WORD_ADDRESS, REG_WORD_ADDRESS, REG_SCRATCHPAD),
             add(REG_BYTE_ADDRESS, REG_THREAD_ID, REG_SCRATCHPAD),
             add(REG_HALF_ADDRESS, REG_BYTE_ADDRESS, REG_THREAD_ID),
@@ -499,6 +573,10 @@ impl Kernel {
             if writes_memory && warp == 0 {
                 let blocks = (0..BLOCKS_WRITTEN_FIRST).map(|block| (BLOCK_SIZE * block) as i32);
                 code.extend(blocks.map(|at| sw(REG_THREAD_ID, REG_WORD_ADDRESS, at)));
+                if crowded {
+                    // Barriers to start with, on the words every access is near.
+                    code.extend([0, 8].map(|pair| [addi(REG_PATH_ADDRESS, REG_SCRATCHPAD, pair), binit(REG_PATH_ADDRESS)]).concat());
+                }
                 code.extend(sig(MEMORY_READY_SIGNAL));
             } else if writes_memory {
                 code.extend(wait(MEMORY_READY_SIGNAL, 1));

@@ -156,9 +156,8 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     fetching from it illegal, as is reading or fetching past the image's end
     (`spec/MEMORY.md` §1–§2). A transfer copies a byte without a value as one
     (`copy_out`, `eval_copy_in`; §3.1). Every other address
-    is unmapped. It records which pairs hold a barrier, and whose, to
-    detect the illegal acts of `spec/BARRIERS.md` §2; `read` sees barrier
-    words, as an observer outside the machine does, and `load` does not.
+    is unmapped. It knows nothing of barriers, which are only two of its words
+    (`spec/BARRIERS.md` §2).
   - `src/main_memory.rs`: `MainMemory`, the words of main memory in which some
     byte has a value: the run's input (`spec/MEMORY.md` §2), and what a
     `dma.put` wrote.

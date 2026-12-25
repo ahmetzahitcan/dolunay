@@ -59,7 +59,7 @@ impl Inspector {
     }
 
     fn load(&self, address: u32, size: u32) -> Option<u32> {
-        match self.machine.address_space().read(address, size) {
+        match self.machine.address_space().load(address, size) {
             Ok(value) => Some(value),
             Err(Illegal::UnwrittenMemory | Illegal::LoadPastImageEnd) => None,
             Err(e) => panic!("Error in inspector! {e:?}"),
@@ -426,9 +426,9 @@ mod tests {
     #[test]
     fn load_word_is_none_until_every_byte_is_written() {
         let mut address_space = rom_of(&[]);
-        let store = address_space.eval_store(0, SCRATCHPAD_BASE + 4, 1, 0xAB).unwrap();
+        let store = address_space.eval_store(SCRATCHPAD_BASE + 4, 1, 0xAB).unwrap();
         address_space.commit_store(store);
-        let store = address_space.eval_store(0, SCRATCHPAD_BASE + 8, 4, 0x1234_5678).unwrap();
+        let store = address_space.eval_store(SCRATCHPAD_BASE + 8, 4, 0x1234_5678).unwrap();
         address_space.commit_store(store);
         let inspector = Inspector::new(Machine::new(address_space, BUDGET));
 

@@ -269,14 +269,13 @@ impl Thread {
     /// different bytes of one word do not overwrite each other.
     ///
     /// Panics: If `load_store` is not a store.
-    pub fn eval_store(&self, warp_id: usize, load_store: LoadStore, address_space: &AddressSpace) -> Result<Store, Illegal> {
+    pub fn eval_store(&self, load_store: LoadStore, address_space: &AddressSpace) -> Result<Store, Illegal> {
         let Direction::Store { rs2, file } = load_store.direction else { panic!("{load_store:?} is not a store"); };
         let value = match file {
             RegFile::X => self.x(rs2)?,
             RegFile::F => self.f(rs2)?,
         };
         address_space.eval_store(
-            warp_id,
             load_store.addr + load_store.align,
             load_store.element_size.size_in_bytes() as u32,
             value,

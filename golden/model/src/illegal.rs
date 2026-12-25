@@ -48,18 +48,6 @@ pub enum Illegal {
     /// `wdone` from a path that does not hold every thread of its warp
     /// (spec/EXECUTION-MODEL.md §2, "Finishing").
     PartialWdone,
-    /// A read of a pair that holds a barrier other than by `bsync`
-    /// (spec/BARRIERS.md §2).
-    BarrierRead,
-    /// A write to a pair whose barrier is waiting, `binit` included
-    /// (spec/BARRIERS.md §2).
-    WriteToWaitingBarrier,
-    /// A write to a pair that holds another warp's barrier that is not
-    /// spent (spec/BARRIERS.md §2), or a `bsync` on another warp's barrier
-    /// (§4, step 1).
-    BarrierOfAnotherWarp,
-    /// A `bsync` on a pair that holds no barrier (spec/BARRIERS.md §4, step 1).
-    NoBarrier,
     /// A `bsync` from a thread the barrier does not expect
     /// (spec/BARRIERS.md §4, step 1).
     UnexpectedThread,
@@ -69,9 +57,9 @@ pub enum Illegal {
     /// A `bsync` that blocks while no path is paused, which would leave the
     /// warp without an active path (spec/EXECUTION-MODEL.md §2).
     BlockWithNoPausedPath,
-    /// A `bsync` that releases paths blocked at a different `bsync`
-    /// instruction (spec/EXECUTION-MODEL.md §2).
-    ReleaseAtDifferentInstructions,
+    /// A `bsync` that would release threads that are not whole paths blocked at
+    /// the same `bsync` (spec/BARRIERS.md §4, step 4).
+    ReleaseMismatch,
     /// A `sig` or `wait` on an ID that does not exist (spec/RACES.md §3.1).
     NoSuchSignal,
     /// A `sig` on a count that is already at its top (spec/RACES.md §3.1).
@@ -133,18 +121,18 @@ impl Illegal {
         match self {
             // The instruction word alone decides (`thread::check_instruction`).
             ReservedRoundingMode | IllegalInstruction | NoSuchCsr | ReadOnlyCsr => false,
-            // Acts of the path: its fetch, its one operand, its barrier, its
-            // warp's other paths.
-            FetchFromScratchpad | FetchPastImageEnd | NonUniformOperand | PartialWdone | NoBarrier
-            | BlockWithNoPausedPath | ReleaseAtDifferentInstructions => false,
+            // Acts of the path: its fetch, its one operand, its warp's other
+            // paths.
+            FetchFromScratchpad | FetchPastImageEnd | NonUniformOperand | PartialWdone
+            | BlockWithNoPausedPath | ReleaseMismatch => false,
             // Acts on the machine's signals, once for the path.
             NoSuchSignal | SignalCountOverflow | UnreachableTarget | EveryWarpWaiting | BrokenSplit => false,
             // A transfer, issued once for the path.
             InvalidTransferLength | TransferOutsideMemory | TransferCountOverflow => false,
             // A thread's own access, or the path's single access for an
             // atomic, `binit`, `bsync`, `jal` or a transfer.
-            Race | UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory | BarrierRead
-            | WriteToWaitingBarrier | BarrierOfAnotherWarp | MisalignedInstructionAddress => true,
+            Race | UnmappedAddress | UnalignedAccess | StoreToRom | UnwrittenMemory
+            | MisalignedInstructionAddress => true,
             UnwrittenRegister | LoadPastImageEnd | StoreConflict | NonzeroFrm | UnexpectedThread
             | ThreadAlreadyArrived => true,
         }

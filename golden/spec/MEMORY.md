@@ -188,10 +188,8 @@ tell, is in [`EXECUTION-MODEL.md`](EXECUTION-MODEL.md) §4.5.
 
 `binit`, `bsync` and atomic accesses write memory, so until a wait covers a
 transfer, §3.4 keeps them out of its scratchpad block, whichever way it copies.
-A transfer that writes a pair holding a barrier ends it
-([`BARRIERS.md`](BARRIERS.md) §2), and §2 there makes that illegal while the
-barrier waits, or when the barrier belongs to another warp and is not spent. A
-transfer that reads a pair holding a barrier is illegal there too.
+Apart from that, a transfer may copy to and from a barrier's words like any
+others ([`BARRIERS.md`](BARRIERS.md) §2).
 
 ### 5.4 Handles: async and await
 

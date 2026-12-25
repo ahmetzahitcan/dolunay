@@ -152,7 +152,10 @@ by induction over the accesses of any interleaving:
   executes the same instructions, and the same happens-before graph results.
 
 Whether a byte has a value is fixed in the same way, since a transfer copies
-that too ([`MEMORY.md`](MEMORY.md) §3.1).
+that too ([`MEMORY.md`](MEMORY.md) §3.1). Besides the words of memory, warps
+share only the counts of signals and of issued transfers. A barrier adds
+nothing to that: it is only its two words ([`BARRIERS.md`](BARRIERS.md) §2,
+§6.3).
 
 The two parts the induction leans on are exactly the two restrictions: no
 synchronisation whose outcome depends on timing, and no atomic access between
@@ -199,8 +202,7 @@ the `wait`. The top of a count (§3.1) bounds how many joins the model must
 keep.
 
 What the model reports is the two accesses: warp, PC and threads of each, and
-the word. That points at the cause, as the illegal acts of
-[`BARRIERS.md`](BARRIERS.md) §6.3 do.
+the word. That points at the cause.
 
 **Other interleavings, as a sanity check** (maintainer). Besides the
 reference run, the model also runs the kernel in other interleavings and
