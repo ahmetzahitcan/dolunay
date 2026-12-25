@@ -1,6 +1,6 @@
 # Races between warps
 
-**Status: approved 2026-12-14; amended 2026-12-16, 2026-12-21, 2026-12-22 and 2026-12-23.** Sections marked TBD are not written yet.
+**Status: approved 2026-12-14; amended 2026-12-16, 2026-12-21, 2026-12-22, 2026-12-23 and 2026-12-25.** Sections marked TBD are not written yet.
 *TBD* and *illegal* have the meanings in
 [`README.md`](README.md#terminology).
 
@@ -150,6 +150,9 @@ by induction over the accesses of any interleaving:
   same word in any order and must still happen before the load;
 - so every load returns the same value in every interleaving, every warp
   executes the same instructions, and the same happens-before graph results.
+
+Whether a byte has a value is fixed in the same way, since a transfer copies
+that too ([`MEMORY.md`](MEMORY.md) §3.1).
 
 The two parts the induction leans on are exactly the two restrictions: no
 synchronisation whose outcome depends on timing, and no atomic access between

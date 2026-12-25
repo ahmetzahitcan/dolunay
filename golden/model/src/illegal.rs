@@ -27,8 +27,8 @@ pub enum Illegal {
     /// that differ between its threads where they must be the same
     /// (spec/ATOMICS.md §1).
     NonUniformOperand,
-    /// A read of a byte of the scratchpad or of main memory that nothing has
-    /// written (spec/MEMORY.md §2, "Initial contents").
+    /// A load or an atomic access that reads a scratchpad byte without a value
+    /// (spec/MEMORY.md §2, "Initial contents"). A transfer copies it instead.
     UnwrittenMemory,
     /// A load of a byte past the end of the program's image (spec/MEMORY.md
     /// §2, "Initial contents"). It is not `UnwrittenMemory`, which suggests a

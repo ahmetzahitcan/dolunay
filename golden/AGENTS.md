@@ -152,14 +152,16 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
   - `src/address_space.rs`: a 4 KiB ROM at address 0, fetched from and
     loaded, which holds the program's image; the scratchpad, whose base and size
     `src/geometry.rs` defines, loaded and stored, each byte
-    unwritten until a store writes it, reading an unwritten byte and
+    without a value until something gives it one, loading such a byte and
     fetching from it illegal, as is reading or fetching past the image's end
-    (`spec/MEMORY.md` §1–§2). Every other address
+    (`spec/MEMORY.md` §1–§2). A transfer copies a byte without a value as one
+    (`copy_out`, `eval_copy_in`; §3.1). Every other address
     is unmapped. It records which pairs hold a barrier, and whose, to
     detect the illegal acts of `spec/BARRIERS.md` §2; `read` sees barrier
     words, as an observer outside the machine does, and `load` does not.
-  - `src/main_memory.rs`: `MainMemory`, the words of main memory that have a
-    value: the run's input (`spec/MEMORY.md` §2), and what a `dma.put` wrote.
+  - `src/main_memory.rs`: `MainMemory`, the words of main memory in which some
+    byte has a value: the run's input (`spec/MEMORY.md` §2), and what a
+    `dma.put` wrote.
   - `src/transfers.rs`: `Transfers`, how many transfers each warp has issued,
     which gives the next one its handle (`spec/MEMORY.md` §3.2); and
     `check_blocks`, the rules on a transfer's addresses and length (§3.1).

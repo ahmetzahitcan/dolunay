@@ -95,9 +95,9 @@ struct Past {
 /// access need not come after the others of its operation, so it replaces
 /// nothing but its own warp's earlier one of the same operation.
 ///
-/// There is always a write: reading a word that nothing has written is
-/// illegal (spec/MEMORY.md §2, "Initial contents"), and so never gets here. A
-/// memory that starts with contents would change that.
+/// A `dma.put` may read a word before anything writes it, since a transfer
+/// copies bytes without a value too, and that is still a read (spec/MEMORY.md
+/// §3.1). An atomic access needs a value, so a write comes before it.
 ///
 /// Not done, to return to if the checker's memory becomes a problem: `reads`
 /// keeps a read of every warp since the last write, so a table that every warp
@@ -106,10 +106,10 @@ struct Past {
 /// (spec/RACES.md §5.2): whatever races with one of those races with the new
 /// read too. Only unordered reads would then pile up. A `with` line would
 /// still name the same access, since the new read is the later one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Word {
-    /// The last write, with its warp.
-    last_write: (usize, Past),
+    /// The last write, with its warp, if there is one.
+    last_write: Option<(usize, Past)>,
     /// Since that write, by warp: the latest read of each.
     reads: BTreeMap<usize, Past>,
     /// Since that write, by warp: its latest exempt atomic access of each
@@ -171,7 +171,7 @@ pub struct RaceChecker {
     /// The `wait` each warp waits in, until the `sig` that ends it.
     waits: [Option<SignalTarget>; WARPS_PER_MACHINE],
     /// One per word of the scratchpad, by [`word_index`], `None` until
-    /// something writes it. Boxed, so that a machine whose kernel uses little
+    /// something accesses it. Boxed, so that a machine whose kernel uses little
     /// memory is cheap to make and to clone. A slice, not an array: cloning a
     /// boxed array may build it on the stack first.
     words: Box<[Option<Box<Word>>]>,
@@ -204,13 +204,6 @@ fn words_of(access: &Access) -> impl Iterator<Item = u32> + use<> {
 fn word_index(address: u32) -> usize {
     assert_eq!(Region::of(address), Region::Scratchpad, "no record of the word at {address:#x}");
     (address - SCRATCHPAD_BASE) as usize / 4
-}
-
-/// The record of a word that an accepted instruction reads.
-///
-/// Panics: if nothing has written it.
-fn written(word: &mut Option<Box<Word>>) -> &mut Word {
-    word.as_deref_mut().expect("a word is read only after it is written")
 }
 
 impl RaceChecker {
@@ -295,14 +288,15 @@ impl RaceChecker {
     /// The latest access to `word` in the run that races with one in `role` by
     /// warp `warp_id`, and its warp.
     fn latest_racing(&self, warp_id: usize, word: u32, role: Role) -> Option<(usize, Past)> {
-        let Word { last_write: (writer, write), reads, exempt } = self.words[word_index(word)].as_deref()?;
+        let Word { last_write, reads, exempt } = self.words[word_index(word)].as_deref()?;
         let clock = &self.clocks[warp_id];
-        let write = (*writer, Role::ReadWrite { exempt: None }, *write);
+        let write = last_write.map(|(writer, past)| (writer, Role::ReadWrite { exempt: None }, past));
         let reads = reads.iter().map(|(&warp, &past)| (warp, Role::ReadOnly, past));
         let exempt = exempt
             .iter()
             .flat_map(|(&warp, of_warp)| of_warp.iter().map(move |&(op, past)| (warp, Role::ReadWrite { exempt: Some(op) }, past)));
-        std::iter::once(write)
+        write
+            .into_iter()
             .chain(reads)
             .chain(exempt)
             // A warp has seen all of its own times, so it never races with
@@ -344,19 +338,22 @@ impl RaceChecker {
         // The reads first: a `bsync` reads the word it writes, and recording a
         // write forgets the reads before it.
         for (address, threads) in reads {
-            written(&mut self.words[word_index(address)]).reads.insert(warp_id, past(threads));
+            self.words[word_index(address)].get_or_insert_default().reads.insert(warp_id, past(threads));
         }
         for (address, (exempt, threads)) in writes {
             let word = &mut self.words[word_index(address)];
             match exempt {
                 Some(op) => {
-                    let of_warp = written(word).exempt.entry(warp_id).or_default();
+                    let Some(Word { last_write: Some(_), exempt, .. }) = word.as_deref_mut() else {
+                        unreachable!("an atomic access reads a value, so something wrote {address:#x}")
+                    };
+                    let of_warp = exempt.entry(warp_id).or_default();
                     of_warp.retain(|&(other, _)| other != op);
                     of_warp.push((op, past(threads)));
                 }
                 None => {
-                    let last_write = (warp_id, past(threads));
-                    *word = Some(Box::new(Word { last_write, reads: BTreeMap::new(), exempt: BTreeMap::new() }));
+                    let last_write = Some((warp_id, past(threads)));
+                    *word = Some(Box::new(Word { last_write, ..Word::default() }));
                 }
             }
         }
@@ -405,8 +402,8 @@ mod tests {
     use super::*;
     use crate::address_space::rom_of;
     use crate::encode::{
-        self, add, addi, binit, bne, dma_get, sig, wait, ADD, CSRR_X5_XWARPID, CSRR_X6_XTHRID, LUI_X10_SCRATCHPAD, OR,
-        SLLI_X11_X6_2, WDONE,
+        self, add, addi, binit, bne, dma_get, dma_put, sig, wait, ADD, CSRR_X5_XWARPID, CSRR_X6_XTHRID,
+        LUI_X10_SCRATCHPAD, OR, SLLI_X11_X6_2, WDONE,
     };
     use crate::geometry::{SCRATCHPAD_BASE, THREADS_PER_WARP};
     use crate::inspector::Inspector;
@@ -565,12 +562,15 @@ mod tests {
     }
 
     #[test]
-    fn a_get_races_as_one_write_of_its_path() {
-        // It writes the first word of the scratchpad.
-        let get = [addi(14, 0, 0), addi(15, 0, 4), dma_get(16, 10, 14, 15)];
+    fn a_transfer_races_as_one_access_of_its_path() {
+        // The block is the first word of the scratchpad.
+        let transfer = |instruction| [addi(14, 0, 0), addi(15, 0, 4), instruction];
+        let (get, put) = (transfer(dma_get(16, 10, 14, 15)), transfer(dma_put(16, 10, 14, 15)));
         for (first, second, pc, violation) in [
             (&[sw(WORDS, 0)][..], &get[..], 8, Illegal::Race.into()),
             (&get, &[lw(10, 0)], 0, Illegal::Race.with_culprit(0)),
+            // Nothing has written the word that the put reads.
+            (&put, &[sw(WORDS, 0)], 0, Illegal::Race.with_culprit(0)),
         ] {
             let (machine, pcs) = machine_of(&[first, second]);
             let (outcome, _) = run(&machine.with_input(&[1, 2, 3, 4]), &[0, 1]);

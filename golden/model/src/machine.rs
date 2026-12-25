@@ -57,7 +57,7 @@ impl Machine {
     /// 0. Without one, no byte of main memory has a value (spec/MEMORY.md §2,
     /// "Initial contents").
     ///
-    /// Panics: if `input` is not whole words, or is larger than main memory.
+    /// Panics: if `input` is larger than main memory.
     pub fn with_input(self, input: &[u8]) -> Self {
         Self { main_memory: MainMemory::new(input), ..self }
     }
@@ -502,7 +502,8 @@ mod tests {
         let (outcome, reference) = machine.clone().run(&mut RoundRobin::new());
         assert_eq!(outcome, Outcome::AllWdone);
         let expected = |address: u32| if address < half { !address } else { address - half };
-        assert!(reference.main_memory_words().eq((0..2 * half).step_by(4).map(|address| (address, expected(address)))));
+        let words = (0..2 * half).step_by(4).map(|address| (address, expected(address).to_le_bytes().map(Some)));
+        assert!(reference.main_memory_words().eq(words));
         for address in (0..2 * half).step_by(4) {
             assert_eq!(reference.load_word(SCRATCHPAD_BASE + address), Some(expected(address)), "{address:#x}");
         }

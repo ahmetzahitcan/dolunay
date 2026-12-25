@@ -42,13 +42,12 @@ fn the_exit_status_says_how_the_run_ended() {
 
     let wdone = image("wdone.bin", &[WDONE]);
     let too_large = image("too-large.bin", &[WDONE; 100_000]);
-    let part_of_a_word = file("part-of-a-word.bin", &[1, 2, 3, 4, 5]);
     let too_large_input = file("too-large-input.bin", &vec![0; MAIN_MEMORY_SIZE + 4]);
-    let [wdone, too_large, part_of_a_word, too_large_input] =
-        [&wdone, &too_large, &part_of_a_word, &too_large_input].map(|path| path.to_str().unwrap());
+    let [wdone, too_large, too_large_input] =
+        [&wdone, &too_large, &too_large_input].map(|path| path.to_str().unwrap());
     for arguments in [
         &[wdone][..], &[wdone, "ten"], &["no-such-file.bin", "10"], &[too_large, "10"], &[wdone, "10", "--all"],
-        &[wdone, "10", part_of_a_word], &[wdone, "10", too_large_input],
+        &[wdone, "10", too_large_input],
     ] {
         assert_eq!(dolunay(arguments), (Some(2), String::new()), "{arguments:?}");
     }
@@ -56,11 +55,11 @@ fn the_exit_status_says_how_the_run_ended() {
 
 #[test]
 fn main_memory_holds_the_input() {
-    let (image, input) = (image("takes-input.bin", &[WDONE]), file("input.bin", &[1, 2, 3, 4]));
+    let (image, input) = (image("takes-input.bin", &[WDONE]), file("input.bin", &[1, 2, 3, 4, 5]));
     let (image, input) = (image.to_str().unwrap(), input.to_str().unwrap());
     for arguments in [&[image, "10", input][..], &[image, "10", input, "--instructions"]] {
         let (code, observation) = dolunay(arguments);
         assert_eq!(code, Some(0), "{arguments:?}");
-        assert!(observation.contains("\"main\":[\n{\"address\":0,\"bytes\":[1,2,3,4,null"), "{arguments:?}: {observation}");
+        assert!(observation.contains("\"main\":[\n{\"address\":0,\"bytes\":[1,2,3,4,5,null"), "{arguments:?}: {observation}");
     }
 }

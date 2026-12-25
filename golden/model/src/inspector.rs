@@ -11,7 +11,8 @@
 use std::rc::Rc;
 
 use crate::{
-    geometry::{THREADS_PER_WARP, WARPS_PER_MACHINE}, illegal::Illegal, machine::Machine, path::Path, thread::Thread, warp::Warp,
+    geometry::{THREADS_PER_WARP, WARPS_PER_MACHINE}, illegal::Illegal, machine::Machine, main_memory::WordBytes, path::Path,
+    thread::Thread, warp::Warp,
 };
 
 #[derive(Debug, Clone)]
@@ -65,9 +66,9 @@ impl Inspector {
         }
     }
 
-    /// Each word of main memory that has a value, with its address, in order of
-    /// address.
-    pub fn main_memory_words(&self) -> impl Iterator<Item = (u32, u32)> {
+    /// Each word of main memory in which some byte has a value, with its
+    /// address, in order of address.
+    pub fn main_memory_words(&self) -> impl Iterator<Item = (u32, WordBytes)> {
         self.machine.main_memory().words()
     }
 

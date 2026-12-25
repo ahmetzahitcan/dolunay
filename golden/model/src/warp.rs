@@ -2,7 +2,7 @@ use crate::address_space::{Access, AccessKind, AddressSpace, AtomicOp, Barrier, 
 use crate::control_unit::{self, Instruction};
 use crate::geometry::{INITIAL_PC, THREADS_PER_WARP};
 use crate::illegal::{Illegal, Violation};
-use crate::main_memory::MainMemory;
+use crate::main_memory::{MainMemory, WordBytes};
 use crate::path::{Path, Split};
 use crate::signals::{Signals, SignalTarget};
 use crate::thread::{self, CsrContext, Effect, LoadStore, Thread};
@@ -213,7 +213,7 @@ pub struct Step {
     /// `dma.get` are the words it copies.
     stores: Vec<Store>,
     /// The words that a `dma.put` copies to main memory, with their addresses.
-    main_memory_writes: Vec<(u32, u32)>,
+    main_memory_writes: Vec<(u32, WordBytes)>,
     /// Whether the instruction issues a transfer.
     issues_transfer: bool,
     /// What `binit` or `bsync` writes to its pair.
@@ -476,7 +476,8 @@ impl Warp {
                 uniform(fall_through)
             },
             // A transfer is issued once for the active path, and copies its
-            // whole block here (spec/MEMORY.md §3.2, §3.4).
+            // whole block here, a byte without a value as one
+            // (spec/MEMORY.md §3.1, §3.2, §3.4).
             DmaGet { rd, rs1, rs2, rs3 } | DmaPut { rd, rs1, rs2, rs3 } => {
                 let operands = operands_of(path, |t| Ok([t.x(rs1)?, t.x(rs2)?, t.x(rs3)?]))?;
                 let [scratchpad_address, main_address, length] = uniform_operand(&operands)?;
@@ -486,10 +487,9 @@ impl Warp {
                 for offset in (0..length).step_by(4) {
                     let (in_scratchpad, in_main) = (scratchpad_address + offset, main_address + offset);
                     if is_get {
-                        let value = main_memory.read(in_main)?;
-                        stores.push(address_space.eval_store(self.warp_id, in_scratchpad, 4, value)?);
+                        stores.push(address_space.eval_copy_in(self.warp_id, in_scratchpad, main_memory.read(in_main))?);
                     } else {
-                        main_memory_writes.push((in_main, address_space.load(in_scratchpad, 4)?));
+                        main_memory_writes.push((in_main, address_space.copy_out(in_scratchpad)?));
                     }
                 }
                 accesses.push(Access {
@@ -620,8 +620,8 @@ impl Warp {
         for s in stores {
             address_space.commit_store(s);
         }
-        for (address, value) in main_memory_writes {
-            main_memory.write(address, value);
+        for (address, bytes) in main_memory_writes {
+            main_memory.write(address, bytes);
         }
         if issues_transfer {
             transfers.commit_issue(self.warp_id);
@@ -1997,14 +1997,14 @@ mod tests {
         warp
     }
 
-    /// The scratchpad's first words hold 1 to 4 and main memory's 10 to 40, and
-    /// no other word of either has a value. The code is `instruction`.
-    fn four_words_in_each(instruction: u32) -> (AddressSpace, MainMemory) {
+    /// The code is `instruction`, and the first words of the scratchpad and of
+    /// main memory are `spad` and `main`. No other byte of either has a value.
+    fn memories(instruction: u32, spad: [WordBytes; 4], main: [WordBytes; 4]) -> (AddressSpace, MainMemory) {
         let (mut addrs, mut main_memory) = (rom_of(&[instruction]), MainMemory::default());
-        for i in 0..4 {
-            let store = addrs.eval_store(0, SCRATCHPAD_BASE + 4 * i, 4, i + 1).unwrap();
+        for (offset, (spad, main)) in (0..).step_by(4).zip(spad.into_iter().zip(main)) {
+            let store = addrs.eval_copy_in(0, SCRATCHPAD_BASE + offset, spad).unwrap();
             addrs.commit_store(store);
-            main_memory.write(4 * i, 10 * (i + 1));
+            main_memory.write(offset, main);
         }
         (addrs, main_memory)
     }
@@ -2012,12 +2012,16 @@ mod tests {
     #[test]
     fn a_transfer_copies_its_block_and_gives_every_thread_its_handle() {
         // Two words, the scratchpad's second and third and main memory's last.
+        // Either way, one of them has a value in its first byte only and the
+        // other in none, and that is copied too (spec/MEMORY.md §3.1).
         let operands = [SCRATCHPAD_BASE + 4, 8, 8];
+        let (whole, first, none) = (|n| [Some(n); 4], |n| [Some(n), None, None, None], [None; 4]);
+        let (spad, main) = ([whole(1), first(2), none, whole(4)], [whole(10), whole(20), none, first(40)]);
         for (instruction, kind, spad_after, main_after) in [
-            (dma_get(8, 5, 6, 7), AccessKind::Store, [1, 30, 40, 4], [10, 20, 30, 40]),
-            (dma_put(8, 5, 6, 7), AccessKind::Load, [1, 2, 3, 4], [10, 20, 2, 3]),
+            (dma_get(8, 5, 6, 7), AccessKind::Store, [whole(1), none, first(40), whole(4)], main),
+            (dma_put(8, 5, 6, 7), AccessKind::Load, spad, [whole(10), whole(20), first(2), none]),
         ] {
-            let (mut addrs, mut main_memory) = four_words_in_each(instruction);
+            let (mut addrs, mut main_memory) = memories(instruction, spad, main);
             // The warp has issued a transfer before.
             let mut transfers = Transfers::default();
             transfers.commit_issue(1);
@@ -2030,8 +2034,11 @@ mod tests {
             warp.commit(step, &mut addrs, &mut main_memory, &mut Signals::new(), &mut transfers);
 
             let offsets = [0, 4, 8, 12];
-            assert_eq!(offsets.map(|offset| addrs.load(SCRATCHPAD_BASE + offset, 4).unwrap()), spad_after, "{kind:?}");
-            assert_eq!(offsets.map(|address| main_memory.read(address).unwrap()), main_after, "{kind:?}");
+            let spad = offsets.map(|offset| addrs.copy_out(SCRATCHPAD_BASE + offset).unwrap());
+            assert_eq!(spad, spad_after, "{kind:?}");
+            // The observation shows no word that has no value.
+            let main_after = offsets.into_iter().zip(main_after).filter(|&(_, bytes)| bytes != none);
+            assert!(main_memory.words().eq(main_after), "{kind:?}");
             for tid in 0..THREADS_PER_WARP {
                 assert_eq!(warp.thread(tid).xregs.read(8), Some(handle), "{kind:?}, thread {tid}");
             }
@@ -2045,8 +2052,7 @@ mod tests {
         const MAIN_END: u32 = MAIN_MEMORY_SIZE as u32;
         let (get, put) = (dma_get(8, 5, 6, 7), dma_put(8, 5, 6, 7));
         let outcome = |instruction, warp: Warp| {
-            let (addrs, main_memory) = four_words_in_each(instruction);
-            warp.eval(&addrs, &main_memory, &Signals::new(), &Transfers::default())
+            warp.eval(&rom_of(&[instruction]), &MainMemory::default(), &Signals::new(), &Transfers::default())
         };
 
         // spec/MEMORY.md §3.1. Each breaks one rule only.
@@ -2062,9 +2068,6 @@ mod tests {
             (put, [0, 0, 4], Illegal::TransferOutsideMemory),
             // Modulo 2^32, both blocks would end inside their memories.
             (get, [SCRATCHPAD_BASE + 8, 8, 0u32.wrapping_sub(4)], Illegal::TransferOutsideMemory),
-            // Only the first word of the block that it reads has a value.
-            (get, [SCRATCHPAD_BASE, 12, 8], Illegal::UnwrittenMemory),
-            (put, [SCRATCHPAD_BASE + 12, 0, 8], Illegal::UnwrittenMemory),
         ] {
             let warp = warp_with_operands(0, |_| operands);
             assert_eq!(outcome(instruction, warp), Err(expected.into()), "{instruction:08x} {operands:x?}");
@@ -2097,7 +2100,7 @@ mod tests {
             (get, 1, true, Ok(None)),
             (put, 0, true, Err(Illegal::BarrierRead.into())),
         ] {
-            let (mut addrs, mut main_memory) = four_words_in_each(instruction);
+            let (mut addrs, mut main_memory) = (rom_of(&[instruction]), MainMemory::default());
             addrs.commit_barrier_write(BarrierWrite::Init { address: SCRATCHPAD_BASE, owner: 0, expected: 1 });
             if spent {
                 addrs.commit_barrier_write(BarrierWrite::Arrive { address: SCRATCHPAD_BASE, arrived: 1 });

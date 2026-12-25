@@ -1,9 +1,9 @@
 //! `dolunay IMAGE BUDGET [INPUT] [--instructions]` runs a program on the model
 //! and prints the observation (CONTRACT.md §4). IMAGE is a flat binary, as
 //! `objcopy -O binary` makes, and BUDGET is how many instructions each warp may
-//! execute (spec/RACES.md §5.4). INPUT is a file of whole words, which main
-//! memory holds from address 0 (spec/MEMORY.md §2). With `--instructions`, the
-//! observation shows what each instruction wrote.
+//! execute (spec/RACES.md §5.4). INPUT is a file that main memory holds from
+//! address 0 (spec/MEMORY.md §2). With `--instructions`, the observation shows
+//! what each instruction wrote.
 //!
 //! It exits as `diff` does: with 0 if the run ended as `all-wdone`, 1 if it
 //! ended as `illegal` or `timeout`, and 2 if it could not run or print. So a
@@ -51,9 +51,6 @@ fn run(arguments: &[String]) -> Result<Outcome, String> {
     let mut machine = Machine::new(AddressSpace::new(image.into()), budget);
     if let Some(path) = input_path {
         let input = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-        if !input.len().is_multiple_of(4) {
-            return Err(format!("{path} has {} bytes, and an input is whole words of 4", input.len()));
-        }
         if input.len() > MAIN_MEMORY_SIZE {
             return Err(format!("{path} has {} bytes, and main memory has room for {MAIN_MEMORY_SIZE}", input.len()));
         }

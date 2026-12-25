@@ -42,13 +42,13 @@ ordered in [`RACES.md`](RACES.md).
   kernel cannot observe the banking, and the model does not reproduce it
   (`../CONTRACT.md` §2).
 - **Initial contents.** No byte of the scratchpad has a value until a store,
-  an atomic access, `binit`, `bsync` or a transfer writes it. The code region
+  an atomic access, `binit`, `bsync` or a transfer gives it one. The code region
   holds the program's image, a flat binary, from its base. Main memory holds
-  the run's **input**, if it has one, from address 0: a flat binary too, of
-  whole words. A byte past the end of either has no value, in main memory until
-  a transfer writes it. Reading a byte without a value is illegal, whatever
-  reads it, a transfer included, as reading a register before writing it is
-  ([`ISA.md`](ISA.md) §2).
+  the run's **input**, if it has one, from address 0: a flat binary too. A byte
+  past the end of either has no value, in main memory until a transfer gives it
+  one. Reading a byte without a value is illegal, as reading a register before
+  writing it is ([`ISA.md`](ISA.md) §2), except for a transfer, which copies it
+  (§3.1).
 
 ## 3. DMA
 
@@ -62,8 +62,10 @@ scratchpad, in one of two directions:
 
 It is described by a scratchpad address, a main-memory address and a length.
 Both addresses are word-aligned, the length is a nonzero multiple of 4, and
-each block lies wholly in its memory; anything else is illegal. So is a byte
-without a value in the block it reads (§2).
+each block lies wholly in its memory; anything else is illegal. A byte without
+a value is copied as one: the byte it is copied to has no value afterwards, even
+if it had one before. Copying it is still a read and a write
+([`RACES.md`](RACES.md) §2).
 
 ### 3.2 Issuing
 
@@ -242,16 +244,17 @@ nothing left to order, and it does nothing ([`ISA.md`](ISA.md) §2).
 
 ### 5.6 Bytes without a value
 
-Under §2, a valid kernel never reads a byte nobody wrote, but an RTL's memories
-hold something there, and a bitwise comparison of dumps (`../CONTRACT.md` §4)
-would fail on it. So the observation marks those bytes, in the scratchpad and
-in main memory, and they are not compared.
+Under §2, a valid kernel never loads a byte without a value, but an RTL's
+memories hold something there, and a bitwise comparison of dumps
+(`../CONTRACT.md` §4) would fail on it. So the observation marks those bytes, in
+the scratchpad and in main memory, and they are not compared.
 
-A transfer could copy "no value" along with the rest instead of being illegal.
-But a thread that forgot to fill its part of a block would then leave a hole in
-the output, where nothing compares it, and nobody would notice. What the rule
-costs: transfers move whole words (§3.1), so a kernel whose data ends inside a
-word fills the rest of that word before it puts it.
+A transfer copies them (§3.1) instead of being illegal. So a kernel can get a
+large buffer before it knows how much of it the input fills, and put one that it
+filled only in part. No result depends on what the RTL holds there, because only
+a transfer may read it. What the rule costs: a thread that forgets to fill its
+part of a block leaves a hole in the output, and the run is still valid. The
+observation shows the hole as `null`, but the comparison with the RTL skips it.
 
 ### 5.7 A warp of one thread
 

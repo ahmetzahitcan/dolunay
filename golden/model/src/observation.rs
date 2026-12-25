@@ -78,8 +78,8 @@ fn registers_entry(thread: ThreadInspector) -> String {
     object(once(field("pc", thread.pc())).chain(fflags).chain(xregs).chain(fregs))
 }
 
-/// The scratchpad's bytes from `address` on, or `None` if nothing has written
-/// any of them.
+/// The scratchpad's bytes from `address` on, or `None` if none of them has a
+/// value.
 fn spad_entry(end: &Inspector, address: u32) -> Option<String> {
     let bytes: Vec<Option<u8>> = (address..address + MEMORY_ENTRY).map(|a| end.load_byte(a)).collect();
     bytes.iter().any(Option::is_some).then(|| memory_entry(address, &bytes))
@@ -89,10 +89,9 @@ fn spad_entry(end: &Inspector, address: u32) -> Option<String> {
 /// have one, because main memory is too large to look at every address.
 fn main_entries(end: &Inspector) -> impl Iterator<Item = String> {
     let mut entries: BTreeMap<u32, [Option<u8>; MEMORY_ENTRY as usize]> = BTreeMap::new();
-    for (address, value) in end.main_memory_words() {
+    for (address, bytes) in end.main_memory_words() {
         let offset = address % MEMORY_ENTRY;
-        let bytes = entries.entry(address - offset).or_default();
-        bytes[offset as usize..][..4].copy_from_slice(&value.to_le_bytes().map(Some));
+        entries.entry(address - offset).or_default()[offset as usize..][..4].copy_from_slice(&bytes);
     }
     entries.into_iter().map(|(address, bytes)| memory_entry(address, &bytes))
 }

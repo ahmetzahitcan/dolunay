@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, rc::Rc};
 
-use crate::{geometry::{SCRATCHPAD_BASE, SCRATCHPAD_SIZE}, illegal::Illegal};
+use crate::{geometry::{SCRATCHPAD_BASE, SCRATCHPAD_SIZE}, illegal::Illegal, main_memory::WordBytes};
 
 const ROM_ADDRESS: u32 = 0x0000_0000;
 pub const ROM_SIZE: usize = 4096; // 4 KiB
@@ -32,8 +32,9 @@ pub struct Store {
     /// The first byte written.
     address: u32,
     size: u32,
-    /// The bytes written, little-endian in the low `size` bytes; the rest are zero.
-    value: u32,
+    /// The bytes written, the first `size` of these. One of them is `None` only
+    /// in a word of a `dma.get`, which copies a byte without a value as one.
+    bytes: WordBytes,
 }
 
 /// One access to memory in one instruction: the bytes it reads or writes, and
@@ -135,8 +136,9 @@ pub struct AddressSpace {
     /// of the region past the image's end has no value (spec/MEMORY.md §2,
     /// "Initial contents").
     image: Rc<[u8]>,
-    /// Each byte of the scratchpad, `None` until something writes it: reading
-    /// it before then is illegal (spec/MEMORY.md §2, "Initial contents").
+    /// Each byte of the scratchpad, `None` while it has no value: loading it is
+    /// then illegal (spec/MEMORY.md §2, "Initial contents"), and a transfer
+    /// copies it as it is (§3.1).
     scratchpad: Box<[Option<u8>; SCRATCHPAD_SIZE]>,
     /// The pairs that hold a barrier, by address, with the warp each belongs
     /// to (spec/BARRIERS.md §2). The model keeps it only to detect illegal
@@ -171,15 +173,26 @@ impl AddressSpace {
         }
     }
 
-    /// The `size` bytes at `address`, little-endian, zero-extended, as a load,
-    /// an atomic access or a `dma.put` reads them. Reading a byte that has no
-    /// value is illegal (spec/MEMORY.md §2, "Initial contents"), and so is
-    /// reading a pair that holds a barrier (spec/BARRIERS.md §2).
+    /// The `size` bytes at `address`, little-endian, zero-extended, as a load
+    /// or an atomic access reads them. Reading a byte that has no value is
+    /// illegal (spec/MEMORY.md §2, "Initial contents"), and so is reading a
+    /// pair that holds a barrier (spec/BARRIERS.md §2).
     pub fn load(&self, address: u32, size: u32) -> Result<u32, Illegal> {
         if self.barriers.contains_key(&pair_of(address)) {
             return Err(Illegal::BarrierRead);
         }
         self.read(address, size)
+    }
+
+    /// The word at `address` of the scratchpad, as a `dma.put` copies it: a byte
+    /// may have no value (spec/MEMORY.md §3.1), but reading a pair that holds a
+    /// barrier is still illegal (spec/BARRIERS.md §2).
+    pub fn copy_out(&self, address: u32) -> Result<WordBytes, Illegal> {
+        if self.barriers.contains_key(&pair_of(address)) {
+            return Err(Illegal::BarrierRead);
+        }
+        let offset = (address - SCRATCHPAD_BASE) as usize;
+        Ok(std::array::from_fn(|i| self.scratchpad[offset + i]))
     }
 
     /// The `size` bytes at `address`, little-endian, zero-extended, whatever
@@ -210,17 +223,26 @@ impl AddressSpace {
         Some(little_endian(bytes.iter().copied()))
     }
 
-    /// A store from warp `warp_id`, or one word of a `dma.get` that it issued. A
-    /// store to a pair that holds a barrier ends it, and is illegal while the
-    /// barrier waits, or from another warp unless the barrier is spent
-    /// (spec/BARRIERS.md §2).
+    /// A store from warp `warp_id`. A store to a pair that holds a barrier
+    /// ends it, and is illegal while the barrier waits, or from another warp
+    /// unless the barrier is spent (spec/BARRIERS.md §2).
     pub fn eval_store(&self, warp_id: usize, address: u32, size: u32, value: u32) -> Result<Store, Illegal> {
+        let bytes = value.to_le_bytes();
+        self.eval_write(warp_id, address, size, std::array::from_fn(|i| (i < size as usize).then_some(bytes[i])))
+    }
+
+    /// One word of a `dma.get` that warp `warp_id` issued: a store to it, except
+    /// that a byte may have no value (spec/MEMORY.md §3.1).
+    pub fn eval_copy_in(&self, warp_id: usize, address: u32, bytes: WordBytes) -> Result<Store, Illegal> {
+        self.eval_write(warp_id, address, 4, bytes)
+    }
+
+    fn eval_write(&self, warp_id: usize, address: u32, size: u32, bytes: WordBytes) -> Result<Store, Illegal> {
         debug_assert!(matches!(size, 1 | 2 | 4), "Invalid store size {size}");
         if !address.is_multiple_of(size) {
             unreachable!("Unaligned access reached address space!")
         }
 
-        let value = value & (u32::MAX >> (32 - 8 * size));
         let region = Region::of(address);
         match region {
             Region::Rom => return Err(Illegal::StoreToRom),
@@ -230,26 +252,24 @@ impl AddressSpace {
         if let Some(barrier) = self.barrier(pair_of(address)) {
             check_barrier_write(&barrier, warp_id)?;
         }
-        Ok(Store { region, address, size, value })
+        Ok(Store { region, address, size, bytes })
     }
 
     pub fn commit_store(&mut self, store: Store) {
         debug_assert_eq!(store.region, Region::of(store.address));
 
         // Only the scratchpad can be written: eval_store refuses the rest.
-        let Store { address, size, value, .. } = store;
-        self.write(address, size, value);
+        let Store { address, size, bytes, .. } = store;
+        self.write(address, &bytes[..size as usize]);
         // Anything but `binit` and `bsync` that writes a pair ends the
         // barrier it holds (spec/BARRIERS.md §2).
         self.barriers.remove(&pair_of(address));
     }
 
-    /// Writes the low `size` bytes of `value` at `address` in the scratchpad.
-    fn write(&mut self, address: u32, size: u32, value: u32) {
+    /// Writes `bytes` from `address` on in the scratchpad.
+    fn write(&mut self, address: u32, bytes: &[Option<u8>]) {
         let offset = (address - SCRATCHPAD_BASE) as usize;
-        for (i, b) in value.to_le_bytes().into_iter().take(size as usize).enumerate() {
-            self.scratchpad[offset + i] = Some(b);
-        }
+        self.scratchpad[offset..offset + bytes.len()].copy_from_slice(bytes);
     }
 }
 
@@ -307,13 +327,13 @@ impl AddressSpace {
     pub fn commit_barrier_write(&mut self, write: BarrierWrite) {
         match write {
             BarrierWrite::Init { address, owner, expected } => {
-                self.write(address, 4, expected);
-                self.write(address + 4, 4, 0);
+                self.write(address, &expected.to_le_bytes().map(Some));
+                self.write(address + 4, &[Some(0); 4]);
                 self.barriers.insert(address, owner);
             },
             BarrierWrite::Arrive { address, arrived } => {
                 debug_assert!(self.barriers.contains_key(&address), "bsync writes only a pair that holds a barrier");
-                self.write(address + 4, 4, arrived);
+                self.write(address + 4, &arrived.to_le_bytes().map(Some));
             },
         }
     }
