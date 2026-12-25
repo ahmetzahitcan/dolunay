@@ -1,7 +1,7 @@
 //! The observation of a run (CONTRACT.md §4): how it ended, the whole state it
 //! ended in and, if asked for, what each instruction wrote, as JSON.
 
-use std::{fmt::Display, iter::once};
+use std::{collections::BTreeMap, fmt::Display, iter::once};
 
 use crate::{
     geometry::{SCRATCHPAD_BASE, SCRATCHPAD_SIZE, SIGNALS_PER_MACHINE, THREADS_PER_WARP, WARPS_PER_MACHINE},
@@ -9,10 +9,11 @@ use crate::{
     schedule::RoundRobin, thread::Effect, warp::{Step, Warp},
 };
 
-/// How many bytes a `spad` entry shows, from an address that is a multiple of it.
-const SPAD_ENTRY: u32 = 16;
+/// How many bytes an entry of `spad` or `main` shows, from an address that is a
+/// multiple of it.
+const MEMORY_ENTRY: u32 = 16;
 const _: () = assert!(
-    SCRATCHPAD_BASE.is_multiple_of(SPAD_ENTRY) && (SCRATCHPAD_SIZE as u32).is_multiple_of(SPAD_ENTRY),
+    SCRATCHPAD_BASE.is_multiple_of(MEMORY_ENTRY) && (SCRATCHPAD_SIZE as u32).is_multiple_of(MEMORY_ENTRY),
     "the scratchpad is whole `spad` entries",
 );
 
@@ -30,11 +31,12 @@ pub fn observe(machine: Machine, with_instructions: bool) -> (Outcome, String) {
 
     let counts = (0..SIGNALS_PER_MACHINE).map(|id| end.signal_count(id));
     let registers = end.warps().map(|warp| lines(warp.threads().map(registers_entry)));
-    let scratchpad = (SCRATCHPAD_BASE..SCRATCHPAD_BASE + SCRATCHPAD_SIZE as u32).step_by(SPAD_ENTRY as usize);
+    let scratchpad = (SCRATCHPAD_BASE..SCRATCHPAD_BASE + SCRATCHPAD_SIZE as u32).step_by(MEMORY_ENTRY as usize);
     let mut fields = termination_fields(&outcome);
     fields.push(field("signals", list(counts)));
     fields.push(field("registers", list(registers)));
     fields.push(field("spad", lines(scratchpad.filter_map(|address| spad_entry(&end, address)))));
+    fields.push(field("main", lines(main_entries(&end))));
     if with_instructions {
         fields.push(field("instructions", list(instructions.into_iter().map(lines))));
     }
@@ -76,14 +78,30 @@ fn registers_entry(thread: ThreadInspector) -> String {
     object(once(field("pc", thread.pc())).chain(fflags).chain(xregs).chain(fregs))
 }
 
-/// The bytes from `address` on, or `None` if nothing has written any of them.
+/// The scratchpad's bytes from `address` on, or `None` if nothing has written
+/// any of them.
 fn spad_entry(end: &Inspector, address: u32) -> Option<String> {
-    let bytes: Vec<Option<u8>> = (address..address + SPAD_ENTRY).map(|a| end.load_byte(a)).collect();
-    if bytes.iter().all(Option::is_none) {
-        return None;
+    let bytes: Vec<Option<u8>> = (address..address + MEMORY_ENTRY).map(|a| end.load_byte(a)).collect();
+    bytes.iter().any(Option::is_some).then(|| memory_entry(address, &bytes))
+}
+
+/// Every entry of main memory with a value in it. They come from the words that
+/// have one, because main memory is too large to look at every address.
+fn main_entries(end: &Inspector) -> impl Iterator<Item = String> {
+    let mut entries: BTreeMap<u32, [Option<u8>; MEMORY_ENTRY as usize]> = BTreeMap::new();
+    for (address, value) in end.main_memory_words() {
+        let offset = address % MEMORY_ENTRY;
+        let bytes = entries.entry(address - offset).or_default();
+        bytes[offset as usize..][..4].copy_from_slice(&value.to_le_bytes().map(Some));
     }
+    entries.into_iter().map(|(address, bytes)| memory_entry(address, &bytes))
+}
+
+/// An entry of `spad` or `main`: the bytes from `address` on, `None` for one
+/// without a value.
+fn memory_entry(address: u32, bytes: &[Option<u8>]) -> String {
     let bytes = bytes.iter().map(|byte| byte.map_or("null".to_string(), |b| b.to_string()));
-    Some(object([field("address", address), field("bytes", list(bytes))]))
+    object([field("address", address), field("bytes", list(bytes))])
 }
 
 /// The instruction that `warp` has just executed as `step`: the threads that
@@ -155,11 +173,11 @@ mod tests {
     fn an_observation_shows_the_whole_state_and_nothing_that_was_never_written() {
         // Every warp sends signal 5, through x20, and runs out of budget. Only
         // the last thread has written anything else, and only one byte of the
-        // scratchpad is written.
+        // scratchpad is written. Main memory holds an input of five words.
         let mut address_space = rom_of(&sig(5));
         let store = address_space.eval_store(0, SCRATCHPAD_BASE + 0x21, 1, 0x0B).unwrap();
         address_space.commit_store(store);
-        let mut machine = Machine::new(address_space, 2);
+        let mut machine = Machine::new(address_space, 2).with_input(&Vec::from_iter(1..=20));
         machine.warp_mut(LAST_WARP).thread_mut(LAST_THREAD).commit(vec![
             Effect::WriteF { rd: 31, value: 0x8000_0000 },
             Effect::WriteF { rd: 0, value: 0x3F80_0000 },
@@ -183,6 +201,10 @@ mod tests {
             format!(
                 r#"{{"address":{},"bytes":[null,11{}]}}"#, SCRATCHPAD_BASE + 0x20, ",null".repeat(14),
             ),
+            "],".to_string(),
+            r#""main":["#.to_string(),
+            r#"{"address":0,"bytes":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]},"#.to_string(),
+            format!(r#"{{"address":16,"bytes":[17,18,19,20{}]}}"#, ",null".repeat(12)),
             "]\n}\n".to_string(),
         ];
         assert_eq!(text, expected.join("\n"));

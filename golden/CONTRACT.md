@@ -1,7 +1,7 @@
 # Golden Model Contract
 
 **Status: authoritative for everything under `golden/`.** Written 2026-11-04;
-amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14, 2026-12-16, 2026-12-18, 2026-12-19, 2026-12-21, 2026-12-23 and 2026-12-24 for the redesign. History is in
+amended 2026-11-06, 2026-11-07, 2026-11-16, 2026-11-17, 2026-11-26, 2026-12-05, 2026-12-09, 2026-12-14, 2026-12-16, 2026-12-18, 2026-12-19, 2026-12-21, 2026-12-23, 2026-12-24 and 2026-12-25 for the redesign. History is in
 git.
 
 This file says what the golden model *is*, what it must guarantee, and what it is
@@ -243,8 +243,10 @@ invariants:
 - deterministic ordering (sort every collection; never emit hash order),
 - no timestamps, no absolute paths, no host-dependent values,
 - every number is an unsigned integer, and a float is shown as its 32 bits,
-- what was never written has no value, and none is shown,
-- a line for each instruction, thread and `spad` entry, so a diff is meaningful.
+- what was never written has no value, and none is shown; the run's input counts
+  as written,
+- a line for each instruction, thread, and `spad` or `main` entry, so a diff is
+  meaningful.
 
 ```
 {
@@ -254,6 +256,7 @@ invariants:
   "signals": [<n>, ...],
   "registers": [[{"pc": <n>, "fflags": <n>, "x1": <n>, ..., "f31": <n>}, ...], ...],
   "spad": [{"address": <n>, "bytes": [<n> | null, ...]}, ...],
+  "main": [{"address": <n>, "bytes": [<n> | null, ...]}, ...],
   "instructions": [[{"pc": <n>, "threads": [<t>, ...], "x5": [<n>, ...]}, ...], ...]
 }
 
@@ -263,9 +266,9 @@ invariants:
 
 `signals` has the count of each signal, in order of ID. `registers` has a list
 for each warp, with an entry for each thread, in order of ID. An entry leaves
-out `fflags` and every register the thread has not written. A `spad` entry has
-16 bytes, with `null` for one never written; an entry of nothing but `null` is
-left out.
+out `fflags` and every register the thread has not written. A `spad` or `main`
+entry has 16 bytes, with `null` for one without a value; an entry of nothing but
+`null` is left out. The run's input has values, so `main` shows it too.
 
 `instructions` is there only if the command is asked for it, because it is
 long. It has a list for each warp: every instruction the warp executed, in the

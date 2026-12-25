@@ -2,13 +2,15 @@ use std::array;
 
 use crate::{
     address_space::AddressSpace, geometry::WARPS_PER_MACHINE, illegal::{Illegal, Violation}, inspector::Inspector,
-    races::{Earlier, RaceChecker}, schedule::Schedule, signals::Signals, warp::{thread_mask, Step, Warp},
+    main_memory::MainMemory, races::{Earlier, RaceChecker}, schedule::Schedule, signals::Signals,
+    warp::{thread_mask, Step, Warp},
 };
 
 #[derive(Debug, Clone)]
 pub struct Machine {
     warps: [Warp; WARPS_PER_MACHINE],
     address_space: AddressSpace,
+    main_memory: MainMemory,
     /// The count of each signal (spec/RACES.md §3.1).
     signals: Signals,
     /// How many more instructions each warp may execute, by warp ID
@@ -41,10 +43,20 @@ impl Machine {
         Self {
             warps: array::from_fn(Warp::new),
             address_space,
+            main_memory: MainMemory::default(),
             signals: Signals::new(),
             budgets: [budget; WARPS_PER_MACHINE],
             races: RaceChecker::new(),
         }
+    }
+
+    /// This machine with `input`, the run's input, in main memory from address
+    /// 0. Without one, no byte of main memory has a value (spec/MEMORY.md §2,
+    /// "Initial contents").
+    ///
+    /// Panics: if `input` is not whole words, or is larger than main memory.
+    pub fn with_input(self, input: &[u8]) -> Self {
+        Self { main_memory: MainMemory::new(input), ..self }
     }
 }
 
@@ -58,6 +70,10 @@ impl Machine {
 
     pub(crate) fn address_space(&self) -> &AddressSpace {
         &self.address_space
+    }
+
+    pub(crate) fn main_memory(&self) -> &MainMemory {
+        &self.main_memory
     }
 
     pub(crate) fn signals(&self) -> &Signals {
@@ -207,12 +223,13 @@ impl Machine {
     #[track_caller]
     pub(crate) fn assert_same_state(&self, machine: &Self) {
         // Exhaustive, so that a new field must be classified here.
-        let Self { warps, address_space, signals, budgets, races: _ } = self;
+        let Self { warps, address_space, main_memory, signals, budgets, races: _ } = self;
         for (warp, other) in warps.iter().zip(&machine.warps) {
             let same = warp.without_a_wait_that_is_over(signals) == other.without_a_wait_that_is_over(&machine.signals);
             assert!(same, "warp {} differs", warp.warp_id);
         }
         assert!(*address_space == machine.address_space, "the address spaces differ");
+        assert!(*main_memory == machine.main_memory, "the main memories differ");
         assert_eq!(*signals, machine.signals, "the signals differ");
         assert_eq!(*budgets, machine.budgets, "the budgets differ");
     }

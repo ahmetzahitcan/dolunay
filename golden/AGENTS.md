@@ -157,10 +157,13 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     is unmapped. It records which pairs hold a barrier, and whose, to
     detect the illegal acts of `spec/BARRIERS.md` §2; `read` sees barrier
     words, as an observer outside the machine does, and `load` does not.
+  - `src/main_memory.rs`: `MainMemory`, the words of main memory that have a
+    value. For now those are the run's input (`spec/MEMORY.md` §2), because
+    nothing reaches main memory without DMA.
   - `src/signals.rs`: `Signals`, the count of each signal ID, which `sig`
     adds one to and `wait` compares with its target (`spec/RACES.md` §3.1). A
     count does not wrap; the file's header says what changes if it must.
-  - `src/machine.rs`: a `Machine` owns the warps, the address space, the
+  - `src/machine.rs`: a `Machine` owns the warps, the address space, main memory, the
     signals and each warp's instruction budget, which the caller must give: there is no
     default. `Machine::run` gives turns to the warps a `Schedule` picks, among
     those that have not executed `wdone`, do not wait and have not run out of
@@ -184,9 +187,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     run and gives the observation as JSON (`CONTRACT.md` §4). A rule's name in
     it is that of its variant in `src/illegal.rs`, so renaming a variant changes
     the observation.
-  - `src/main.rs`: the command `dolunay IMAGE BUDGET [--instructions]`, which
-    prints the observation of a flat binary. `tests/command.rs` checks its exit
-    status.
+  - `src/main.rs`: the command `dolunay IMAGE BUDGET [INPUT] [--instructions]`,
+    which prints the observation of a flat binary. `tests/command.rs` checks its
+    exit status, and that INPUT reaches main memory.
   - `src/illegal.rs`: the illegal acts the model detects, which end a run as
     `illegal`, and `Violation`, one of them with its first offender, the
     culprit (`CONTRACT.md` §4). `Illegal::may_carry_culprit` and
@@ -211,9 +214,9 @@ disagreement between them and the model's code (`CONTRACT.md`, introduction):
     programs with.
   - `src/geometry.rs`: the one place geometry is defined (§4): threads per
     warp (32, `CONTRACT.md` §2); warps per machine, the initial PC, the
-    number of signal IDs, the width of a signal's count, and the scratchpad's
-    base and size (`SCRATCHPAD_BASE`, `SCRATCHPAD_SIZE`), at placeholder
-    values.
+    number of signal IDs, the width of a signal's count, the scratchpad's
+    base and size (`SCRATCHPAD_BASE`, `SCRATCHPAD_SIZE`), and main memory's
+    size (`MAIN_MEMORY_SIZE`), at placeholder values.
 
   The previous designs' code is in git history (the Zig one up to the commit
   that replaced it, the Renode-hosted one under the tag `archive/renode`); do

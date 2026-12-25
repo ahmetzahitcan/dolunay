@@ -7,6 +7,7 @@ pub mod float;
 pub mod geometry;
 pub mod illegal;
 pub mod int_utils;
+pub mod main_memory;
 pub mod softfloat;
 pub mod thread;
 pub mod warp;

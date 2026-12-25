@@ -28,3 +28,7 @@ pub const INITIAL_PC: u32 = 0;
 /// item 1). Nothing else may assume their values.
 pub const SCRATCHPAD_BASE: u32 = 0x1000_0000;
 pub const SCRATCHPAD_SIZE: usize = 256 * 1024; // 256 KiB
+
+/// Main memory's size in bytes; its addresses start at 0 (spec/MEMORY.md §1).
+/// Placeholder: TBD (spec/MEMORY.md §6, item 2).
+pub const MAIN_MEMORY_SIZE: usize = 16 * 1024 * 1024; // 16 MiB

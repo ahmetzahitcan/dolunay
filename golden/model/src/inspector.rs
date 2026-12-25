@@ -65,6 +65,12 @@ impl Inspector {
         }
     }
 
+    /// Each word of main memory that has a value, with its address, in order of
+    /// address.
+    pub fn main_memory_words(&self) -> impl Iterator<Item = (u32, u32)> {
+        self.machine.main_memory().words()
+    }
+
     /// The count of signal `id` (spec/RACES.md §3.1).
     ///
     /// Panics: if there is no such signal.

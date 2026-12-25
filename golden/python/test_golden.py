@@ -10,7 +10,7 @@ class Run(unittest.TestCase):
         program = [0x0070_0293, 0x0000_000B]  # addi x5, x0, 7; wdone (spec/ISA.md §4)
         image = b"".join(word.to_bytes(4, "little") for word in program)
 
-        run = golden.run(image, 10, instructions=True)
+        run = golden.run(image, 10, instructions=True, input=bytes([1, 2, 3, 4]))
         self.assertEqual(run["termination"], "all-wdone")
         everyone = list(range(32))
         for warp in run["instructions"]:
@@ -20,6 +20,7 @@ class Run(unittest.TestCase):
             ])
         self.assertEqual(len(run["registers"]), len(run["instructions"]))
         self.assertEqual(run["registers"][0][0]["x5"], 7)
+        self.assertEqual(run["main"], [{"address": 0, "bytes": [1, 2, 3, 4, *[None] * 12]}])
 
         self.assertEqual(golden.run(image, 1)["termination"], "timeout")
 
